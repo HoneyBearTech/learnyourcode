@@ -41,7 +41,7 @@ Long lists in the tour are cut, with the number of items left off. A text from t
 
 A file is listed as not read, with the reason, if it is not an ordinary file, its text can't be decoded, it uses an uncommon text encoding, or it isn't valid code for the Python version that runs learnyourcode. That includes the common mistakes Python only reports when it compiles code: `return`, `yield` or `await` outside a function, `break` or `continue` outside a loop, two arguments with the same name, and `nonlocal` without a function around it. The code is never compiled, because a small file can make that take gigabytes. So a few rarer mistakes are not caught, such as a `global` line after the name was used, and such a file is still read.
 
-A file that can't be read still counts towards the limits for the whole project.
+A file that can't be read still counts towards the limits for the whole project, except a file over the size limit: it is listed as not read but does not count towards the total. This is a known gap.
 
 The limits are there to keep memory use down and to stop a single file from holding up the tour for long. The tests check that for a list of files built to be slow or to fill the memory, not for every possible file. A project built to be slow, right up to every limit, can still take several minutes; stopping the program with Ctrl+C is safe.
 
