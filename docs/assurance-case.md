@@ -8,7 +8,7 @@ Assets: the user's source code and files, the user's account, and the integrity 
 
 | Threat | Counter | State |
 | --- | --- | --- |
-| A malicious pull request changes the code or steals credentials | Pull requests get read-only tokens and no secrets; no `pull_request_target`; maintainer review | In place |
+| A malicious pull request changes the code or steals credentials | Pull request workflows get no secrets and read-only tokens, except CodeQL's permission to upload its results; no `pull_request_target`; maintainer review | In place |
 | A compromised action or dependency | Actions pinned to commit SHAs, hashes in `uv.lock`, dependency review, no runtime dependencies | In place |
 | A tampered release | Checksums, keyless signatures, SBOM and build provenance | Workflow in place, no release yet |
 | A hostile project makes the program run code or read outside it | Parse without importing; stay inside the project folder | Planned |
