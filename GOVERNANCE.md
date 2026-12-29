@@ -26,7 +26,9 @@ Decisions are made in public issues and pull requests. The maintainer decides wh
 
 ## Continuity
 
-There is one maintainer, so the project depends on one person. Source, issues and history are public, and the license lets anyone fork and continue the project. If the maintainer stops, the intent is to say so in the README and archive the repository.
+This is a single-maintainer project. The maintainer has a documented continuity plan (kept privately by the owner because it covers account recovery and access) for keeping the project going or winding it down in an orderly way if they become unavailable.
+
+Source, issues and history are public, and the license lets anyone fork and continue the project.
 
 ## Changing this document
 
