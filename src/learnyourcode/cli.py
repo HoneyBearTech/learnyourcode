@@ -1,24 +1,53 @@
 """Command-line entry point."""
 
 import argparse
+import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from learnyourcode import __version__
+from learnyourcode.python_reader import read_project
+from learnyourcode.reading import FolderError, clean
+from learnyourcode.tour import write_tour
+
+NOT_A_FOLDER = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="learnyourcode",
         description="Guided tours and hands-on repair drills using your own Python project.",
-        epilog="Early development: tours and drills are not built yet.",
+        epilog="Early development: the repair drills are not built yet.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    commands = parser.add_subparsers(title="commands", dest="command", metavar="<command>")
+    tour = commands.add_parser(
+        "map",
+        help="print a guided tour of a Python project",
+        description="Print a guided tour of a Python project in plain English. "
+        "The project is only read: nothing in it is run or changed.",
+    )
+    tour.add_argument("folder", type=Path, help="the project's folder, for example . for the current one")
     return parser
 
 
+def _print(text: str) -> None:
+    """Print text even if the terminal can't show some of its characters."""
+    encoding = sys.stdout.encoding or "utf-8"
+    sys.stdout.write(text.encode(encoding, "backslashreplace").decode(encoding))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Parse the arguments and return the exit status."""
+    """Parse the arguments, run the command and return the exit status."""
     parser = build_parser()
-    parser.parse_args(argv)
-    parser.print_help()
+    arguments = parser.parse_args(argv)
+    if arguments.command is None:
+        parser.print_help()
+        return 0
+    try:
+        project = read_project(arguments.folder)
+    except FolderError:
+        print(f"learnyourcode: can't open a folder at: {clean(str(arguments.folder))}", file=sys.stderr)
+        return NOT_A_FOLDER
+    _print(write_tour(project))
     return 0
