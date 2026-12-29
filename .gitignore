@@ -22,4 +22,6 @@ htmlcov/
 
 # Local only
 .obsidian-docs/
+CLAUDE.md
+.claude/
 .DS_Store
