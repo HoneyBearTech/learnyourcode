@@ -1,0 +1,67 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "learnyourcode"
+dynamic = ["version"]
+description = "Guided tours and hands-on repair drills using your own Python project."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "HoneyBearTech" }]
+keywords = ["education", "code-comprehension", "debugging", "secure-coding", "cli"]
+classifiers = [
+  "Development Status :: 1 - Planning",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Education",
+]
+dependencies = []
+
+[project.scripts]
+learnyourcode = "learnyourcode.cli:main"
+
+[project.urls]
+Source = "https://github.com/HoneyBearTech/learnyourcode"
+Issues = "https://github.com/HoneyBearTech/learnyourcode/issues"
+Changelog = "https://github.com/HoneyBearTech/learnyourcode/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+dev = ["mypy>=1.13", "pytest>=8", "coverage>=7.10", "pytest-cov>=7", "ruff>=0.8"]
+
+[tool.hatch.version]
+path = "src/learnyourcode/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/learnyourcode"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/docs", "/LICENSE", "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-config", "--strict-markers"]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["learnyourcode"]
+patch = ["subprocess"] # measure the end-to-end test's child process too
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+# S is the bandit security rule set; tests may use assert.
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
