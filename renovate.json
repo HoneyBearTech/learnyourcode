@@ -1,0 +1,11 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", ":dependencyDashboard"],
+  "schedule": ["before 6am on monday"],
+  "assignees": ["HoneyBearTech"],
+  "vulnerabilityAlerts": { "enabled": true, "labels": ["security"] },
+  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on monday"] },
+  "packageRules": [
+    { "matchPackageNames": ["github/codeql-action{/,}**"], "groupName": "codeql-action" }
+  ]
+}

@@ -1,0 +1,36 @@
+name: Bug report
+description: Something doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove passwords, keys and private code from anything you paste. Found a security problem? Don't open an
+        issue; report it privately as described in [SECURITY.md](https://github.com/HoneyBearTech/learnyourcode/blob/main/SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact command, and the smallest project that shows the problem.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `learnyourcode --version`, or the commit.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Python version and operating system
+    validations:
+      required: true
