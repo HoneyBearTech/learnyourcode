@@ -10,6 +10,6 @@ The only external interface is the command line. There is no network API, config
 | `--version` | `learnyourcode <version>` on standard output | 0 |
 | anything else | usage error on standard error | 2 |
 
-Unambiguous abbreviations of the options (such as `--ver`) are accepted.
+Unambiguous abbreviations of the options (such as `--ver`) are accepted. `-h`, `--help` and `--version` print and exit with status 0 as soon as they are read, even if other arguments are wrong; without them, any other argument is a usage error.
 
 **Planned:** commands for tours and drills.

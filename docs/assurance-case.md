@@ -17,7 +17,7 @@ Assets: the user's source code and files, the user's account, and the integrity 
 
 ## Trust boundaries
 
-1. The user's terminal and the program: arguments are parsed by `argparse`, and unknown ones are refused.
+1. The user's terminal and the program: arguments are parsed by `argparse`, and unknown ones are refused; help and version, which only print text, take effect first.
 2. The program and the project it reads (Planned): everything in the project is untrusted.
 3. Contributors and the repository: changes arrive as pull requests and go through the checks.
 4. The release workflow and users: signed, verifiable files.
@@ -26,7 +26,7 @@ Assets: the user's source code and files, the user's account, and the integrity 
 
 - **Economy of mechanism:** one local program, no server, no runtime dependencies.
 - **Least privilege:** it runs as the user; every workflow starts with read-only permissions.
-- **Fail-safe defaults:** unknown arguments are errors.
+- **Fail-safe defaults:** unknown arguments are errors (help and version print and exit first).
 - **Open design:** everything, including the build, is public.
 
 ## Common weaknesses
