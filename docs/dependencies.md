@@ -15,8 +15,6 @@ There are no runtime dependencies. Adding one needs a reason in the pull request
 - **Dependency review** blocks a pull request that adds a dependency with a known moderate-or-higher vulnerability or a license outside the allowlist.
 - Each release carries an SBOM.
 
-Renovate still has to be installed on the repository; the [roadmap](roadmap.md) tracks that.
-
 ## Remediation targets
 
 | Severity | Fix or mitigate within |
