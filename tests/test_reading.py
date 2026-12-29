@@ -7,17 +7,17 @@ import pytest
 from conftest import MakeProject
 
 from learnyourcode import python_reader, reading
-from learnyourcode.python_reader import read_project
+from learnyourcode.python_reader import SELECTION, decode_python, read_project
 from learnyourcode.reading import (
     HIDDEN,
     CannotRead,
     FolderError,
-    clean,
-    decode_python,
+    Selection,
     list_project,
     read_bytes,
     secret_lines,
     show,
+    summarize,
 )
 
 
@@ -83,7 +83,7 @@ def test_the_number_of_files_is_limited(make_project: MakeProject, monkeypatch: 
     monkeypatch.setattr(reading, "MAX_FILES", 2)
     project = read_project(make_project({f"{name}.py": "" for name in "abc"}))
     assert list(project.files) == ["a.py", "b.py"]
-    assert project.limits == ["I stopped after 2 Python files."]
+    assert project.limits == ["I stopped after 2 files of code."]
 
 
 def test_the_number_of_entries_is_limited(make_project: MakeProject, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,11 +108,18 @@ def test_the_depth_is_limited(make_project: MakeProject) -> None:
     assert reasons(root) == {f"{deepest}/d/": "more than 25 folders deep"}
 
 
+def test_the_walker_works_for_any_language(make_project: MakeProject) -> None:
+    root = make_project({"a.js": "", "b.py": "", "vendor/c.js": "", "odd/marker": "", "odd/d.js": ""})
+    listing = list_project(root, Selection((".js",), frozenset({"vendor"}), "marker"))
+    assert listing.files == ["a.js"]
+    assert listing.left_out == ["vendor/", "odd/"]
+
+
 def test_installed_packages_and_caches_are_left_out(make_project: MakeProject) -> None:
     root = make_project(
         {"app.py": "", ".venv/a.py": "", "node_modules/b.py": "", "my-env/pyvenv.cfg": "", "my-env/c.py": ""}
     )
-    listing = list_project(root)
+    listing = list_project(root, SELECTION)
     assert listing.files == ["app.py"]
     assert sorted(listing.left_out) == [".venv/", "my-env/", "node_modules/"]
 
@@ -135,7 +142,7 @@ def test_a_missing_folder_is_an_error(tmp_path: Path) -> None:
     (tmp_path / "file").write_text("")
     for path in (tmp_path / "missing", tmp_path / "file", Path("nul\0byte")):
         with pytest.raises(FolderError):
-            list_project(path)
+            list_project(path, SELECTION)
 
 
 @pytest.mark.parametrize(
@@ -192,6 +199,21 @@ def test_text_encodings(make_project: MakeProject) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    "name", ["punycode", "punycode_", "PunyCode__", "-punycode", "puny-code_", "idna", "utf-7"]
+)
+def test_slow_encodings_are_refused_however_they_are_spelled(name: str) -> None:
+    with pytest.raises(CannotRead):
+        decode_python(f"# coding: {name}\nx = 1\n".encode())
+
+
+@pytest.mark.parametrize(
+    "name", ["utf-8", "UTF8", "latin-1", "Latin_1", "cp1252", "ascii", "gbk", "shift_jis", "euc-jp"]
+)
+def test_common_encodings_are_read(name: str) -> None:
+    assert "x = 1" in decode_python(f"# coding: {name}\nx = 1\n".encode())
+
+
 def test_line_endings_become_one_kind() -> None:
     assert decode_python(b"a\r\nb\rc\n") == "a\nb\nc\n"
 
@@ -212,11 +234,12 @@ def test_line_endings_become_one_kind() -> None:
     ],
 )
 def test_control_characters_are_removed(raw: str, cleaned: str) -> None:
-    assert clean(raw) == cleaned
+    assert show(raw) == cleaned
 
 
 def test_long_text_is_shortened() -> None:
-    assert len(clean("a" * 100_000)) == reading.MAX_TEXT
+    assert len(show("a" * 100_000)) == reading.MAX_TEXT
+    assert show("word " * 100).endswith("word...")
 
 
 def secret_examples() -> list[str]:
@@ -236,6 +259,8 @@ def secret_examples() -> list[str]:
         "settings = {'client_sec" + "ret': 'made up'}",
         "settings['tok" + "en'] = b'made up'",
         "sec" + 'ret = """made up',
+        "x = 'postgres://ann:" + "made-up@db.example/shop'",
+        "# see HTTPS://:" + "made-up@example.org",
     ]
 
 
@@ -254,6 +279,9 @@ def test_lines_that_look_like_secrets_are_found(line: str) -> None:
         "token = tokens[0]",
         "def get_token(name): ...",
         "x = 'an ordinary sentence'",
+        "x = 'https://example.org:8080/a@b'",
+        "x = f'postgres://{user}:{word}@{host}/shop'",
+        "x = 'https://ann@example.org'",
     ],
 )
 def test_ordinary_lines_are_not_called_secrets(line: str) -> None:
@@ -264,3 +292,31 @@ def test_unquoted_secrets_in_text_are_hidden() -> None:
     assert show("Log in with password: made-up") == HIDDEN
     assert show("The pass\x1b[0mword is made-up") == HIDDEN
     assert show("Read the password from the user.") == "Read the password from the user."
+
+
+def test_a_secret_is_hidden_before_text_is_shortened(fake_secret: str) -> None:
+    """Otherwise the first part of a secret that is cut in two would be shown."""
+    text = "a " * ((reading.MAX_TEXT - 10) // 2) + fake_secret
+    assert show(text) == HIDDEN
+    assert summarize(text) == HIDDEN
+
+
+@pytest.mark.parametrize(
+    ("text", "first"),
+    [
+        ("One. Two.", "One."),
+        ("Wrapped over\n    two lines. More.", "Wrapped over two lines."),
+        ("No full stop\n\nSecond paragraph.", "No full stop"),
+        ("Uses e.g. Python 3.11 or newer. More.", "Uses e.g. Python 3.11 or newer."),
+        ("Title\n~~~~~\n\nMore.", "Title"),
+        ("Really? Yes.", "Really?"),
+        ("", ""),
+    ],
+)
+def test_a_description_is_cut_after_its_first_sentence(text: str, first: str) -> None:
+    assert summarize(text) == first
+
+
+def test_a_long_first_sentence_ends_with_dots() -> None:
+    summary = summarize("word " * 200)
+    assert summary.endswith("word...") and len(summary) <= reading.MAX_TEXT

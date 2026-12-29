@@ -14,10 +14,15 @@ from conftest import MakeProject
 
 from learnyourcode import tour
 from learnyourcode.cli import main
+from learnyourcode.python_reader import read_project
+from learnyourcode.reading import HIDDEN
 from learnyourcode.tour import MEANINGS
 
 REPOSITORY = Path(__file__).parent.parent
 SAMPLES = Path(__file__).parent / "fixtures"
+needs_samples = pytest.mark.skipif(
+    not SAMPLES.is_dir(), reason="the sample projects are in the repository but not in the source package"
+)
 
 
 def run_map(folder: Path, capsys: pytest.CaptureFixture[str]) -> str:
@@ -74,6 +79,7 @@ def test_project_code_is_never_run(make_project: MakeProject, tmp_path: Path, st
     assert not marker.exists()
 
 
+@needs_samples
 @pytest.mark.parametrize("name", ["inflection", "tomli-w", "weather_cli"])
 def test_the_project_is_unchanged(name: str, capsys: pytest.CaptureFixture[str]) -> None:
     before = fingerprint(SAMPLES / name)
@@ -90,8 +96,7 @@ def test_no_network_connection_is_opened(
 
     for name in ("socket", "create_connection", "create_server", "getaddrinfo"):
         monkeypatch.setattr(socket, name, refuse)
-    run_map(SAMPLES / "weather_cli", capsys)
-    run_map(REPOSITORY, capsys)
+    run_map(REPOSITORY, capsys)  # which includes the sample projects
 
 
 def test_it_works_on_this_repository(capsys: pytest.CaptureFixture[str]) -> None:
@@ -174,6 +179,7 @@ def test_a_folder_without_python(make_project: MakeProject, capsys: pytest.Captu
     assert "Start here" not in text
 
 
+@needs_samples
 def test_the_tour_of_a_small_program(capsys: pytest.CaptureFixture[str]) -> None:
     text = run_map(SAMPLES / "weather_cli", capsys)
     headings = [
@@ -187,20 +193,22 @@ def test_the_tour_of_a_small_program(capsys: pytest.CaptureFixture[str]) -> None
     positions = [text.index(f"\n{heading}\n") for heading in headings]
     assert positions == sorted(positions)
     text = flat(text)
-    assert "cli.py can be started directly. Its starting point is line 234." in text
-    assert (
-        "current_weather(), a function in cli.py, line 36 It reaches outside the program: the network."
-        in text
-    )
+    assert "Typing `python cli.py` in a terminal" in text
     assert "requests.get in cli.py, line 49" in text
+    assert "os.path.exists in cli.py, line 83" in text
     assert "- click, used in cli.py - requests, used in cli.py" in text
 
 
+@needs_samples
 def test_the_tour_of_a_library(capsys: pytest.CaptureFixture[str]) -> None:
     text = flat(run_map(SAMPLES / "inflection", capsys))
+    # _irregular() is called eleven times, but only by the file's main code, so it isn't widely used.
+    assert "11 places" not in text
+    assert "I found 2 places that use it." in text
+    assert "camelize() calls itself" in text
     assert "I couldn't tell where this program starts" in text
     assert "It may be a library" in text
-    assert "underscore(), a function in inflection/__init__.py, line 408" in text
+    assert "1. underscore(), a function" in text
 
 
 def test_each_technical_word_is_explained_once_at_its_first_use(
@@ -217,7 +225,7 @@ class Shop:
         pay()
 def pay(): ...
 @web.page
-def page(): pay()
+def page(): pay().check()
 """
     root = make_project(
         {
@@ -240,7 +248,7 @@ def page(): pay()
 
 
 def test_three_to_five_places(make_project: MakeProject, capsys: pytest.CaptureFixture[str]) -> None:
-    busy = "def one(): ...\ndef two(): ...\n" + "one()\ntwo()\n" * 2
+    busy = "def one(): ...\ndef two(): ...\ndef five(): one(), two()\none()\ntwo()\n"
     busy += "def three():\n    open('x')\ndef four():\n    open('x')\n"
     main_block = "if __name__ == '__main__':\n    pass\n"
     text = run_map(make_project({"a.py": busy + main_block, "b.py": main_block, "c.py": main_block}), capsys)
@@ -278,7 +286,7 @@ def test_a_huge_project_says_it_is_incomplete(
 ) -> None:
     monkeypatch.setattr("learnyourcode.reading.MAX_FILES", 1)
     text = flat(run_map(make_project({"a.py": "", "b.py": ""}), capsys))
-    assert "I stopped after 1 Python files. The tour is incomplete." in text
+    assert "I stopped after 1 files of code. The tour is incomplete." in text
 
 
 def test_a_setup_script_is_mentioned_not_run(
@@ -287,6 +295,120 @@ def test_a_setup_script_is_mentioned_not_run(
     text = flat(run_map(make_project({"setup.py": "import setuptools, app\n", "lib/app.py": ""}), capsys))
     assert "There is also a setup.py file" in text
     assert "I couldn't tell whether these are part of the project or come from outside: app." in text
+
+
+def test_a_secret_in_what_was_typed_is_not_repeated(
+    fake_secret: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["map", f"/no/such/{fake_secret}"]) == 3
+    for arguments in ([fake_secret], ["map", ".", fake_secret]):
+        with pytest.raises(SystemExit):
+            main(arguments)
+    out, err = capsys.readouterr()
+    assert err.count(HIDDEN) == 3
+    assert fake_secret not in out + err
+
+
+def test_an_empty_folder_name_is_an_error(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["map", ""]) == 3
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "the folder's name is empty" in err
+
+
+def test_the_number_of_places_matches_the_names(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ten calls from one place count once, and a function that calls itself doesn't count."""
+    code = "def often(): often()\n" + "often()\n" * 10
+    code += "def shared(): ...\ndef a(): shared()\ndef b(): shared()\n"
+    text = flat(run_map(make_project({"app.py": code}), capsys))
+    assert "1. shared(), a function" in text
+    assert "I found 2 places that use it. It is used by a(), b()." in text
+    assert text.count("places that use it") == 1
+    assert "often() calls itself" in text
+
+
+def test_cut_call_lists_say_how_many_are_missing(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = "def every():\n" + "".join(f"    f{n}()\n" for n in range(12))
+    code += "".join(f"def f{n}(): ...\ndef user{n}(): f0()\n" for n in range(12))
+    text = flat(run_map(make_project({"app.py": code}), capsys))
+    first = ", ".join(["every()", *(f"user{n}()" for n in range(7))])
+    assert f"I found 13 places that use it. It is used by {first} and 5 more." in text
+    assert "every() calls f0(), f1(), f2(), f3(), f4(), f5(), f6(), f7() and 4 more" in text
+    assert "and 5 more that call other code" in text
+
+
+def test_names_that_could_be_confused_are_told_apart(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_project(
+        {
+            "a.py": "import b\ndef run(): b.run()\ndef only(): ...\n",
+            "b.py": "def run():\n    def helper(): only_b()\n    helper()\ndef only_b(): ...\n"
+            "later = lambda: only_b()\nif x:\n    def twice(): run()\nelse:\n    def twice(): run()\n",
+        }
+    )
+    text = flat(run_map(root, capsys))
+    assert "run() calls run() in b.py" in text
+    assert "helper() inside run() calls only_b()" in text
+    assert "an unnamed function at line 5 calls only_b()" in text
+    assert "twice() at line 7 calls run() in b.py" in text
+    assert "twice() at line 9 calls run() in b.py" in text
+
+
+def test_an_unnamed_function_can_be_an_important_place(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = flat(run_map(make_project({"app.py": "f = lambda: open('x')\n"}), capsys))
+    assert f"1. An unnamed function ({MEANINGS['function']}) in app.py, line 1" in text
+
+
+def test_commands_are_only_shown_when_certain(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = ["__main__.py", "src/pkg/__init__.py", "src/pkg/tools/__init__.py", "src/pkg/tools/__main__.py"]
+    text = flat(run_map(make_project(dict.fromkeys(names, "")), capsys))
+    assert "- __main__.py is made to be started, but I couldn't tell exactly how to start it." in text
+    assert "Typing `python -m pkg.tools` in a terminal" in text
+    assert "in the folder src, starts" in text
+    assert "this folder" not in text
+
+
+@pytest.mark.parametrize(
+    ("files", "certain"),
+    [
+        ({"app.py": "import os\n"}, True),
+        ({"app.py": "import far\n", "lib/far.py": ""}, False),
+        ({"app.py": "import importlib\nimportlib.import_module(x)\n"}, False),
+        ({"app.py": "", "broken.py": "def ("}, False),
+    ],
+)
+def test_no_outside_packages_is_only_claimed_when_certain(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str], files: dict[str, str], certain: bool
+) -> None:
+    text = flat(run_map(make_project(files), capsys))
+    section = text.partition("Code from outside the project")[2].partition("Contact with")[0]
+    assert ("it uses only what comes with Python" in section) == certain
+    assert ("I found none that I could be sure of." in section) != certain
+
+
+def test_conditional_imports_are_described(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_project({"a.py": "import one\nif x: import two\n", "b.py": "if x: import one\n"})
+    text = flat(run_map(root, capsys))
+    assert "- one, used in a.py, and used only in some cases in b.py" in text
+    assert "- two, used only in some cases in a.py" in text
+
+
+def test_a_plural_is_explained_too(make_project: MakeProject) -> None:
+    """The first place to mention classes may well mention two of them."""
+    writer = tour._Tour(read_project(make_project({"app.py": "class A: ...\nclass B: ...\n"})))
+    writer.the_rest()
+    assert f"2 classes ({MEANINGS['class']}): A, B" in flat(" ".join(writer.lines))
 
 
 def test_files_are_opened_only_for_reading(

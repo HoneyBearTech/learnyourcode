@@ -8,18 +8,27 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
-from learnyourcode.python_reader import (
+from learnyourcode.project import (
     CHOSEN_AT_RUN_TIME,
+    CLASS,
     COMMANDS,
     DATABASE,
     DECORATED,
     ENVIRONMENT,
     FILES,
+    FUNCTION,
+    INSTALLED,
+    LOADED_AT_RUN_TIME,
+    MAYBE_CONTACT,
     MAYBE_FILES,
     NETWORK,
+    SEVERAL_DEFINITIONS,
     STAR_IMPORT,
     THROUGH_OBJECT,
+    TYPED,
     UNKNOWN_NAME,
+    UNNAMED,
+    Definition,
     Place,
     Project,
 )
@@ -39,6 +48,8 @@ MEANINGS = {
     "function": "a named piece of code that does one job",
     "class": "a template that keeps some data and the functions that work on it together",
     "method": "a function that belongs to a class",
+    "object": "a value that carries its own functions",
+    "main code": "the lines of a file that run as soon as the file is started or loaded",
     "calls": "makes that code run, then carries on",
     "package": "code written by other people that this project uses",
     "library": "code meant to be used by other programs, not started by itself",
@@ -63,10 +74,14 @@ _UNSURE = {
     THROUGH_OBJECT: "a value is asked to do something (like `thing.save()`), and which code answers "
     "depends on what the value is when the program runs",
     UNKNOWN_NAME: "code is run by a name that I couldn't trace to one definition",
-    CHOSEN_AT_RUN_TIME: "the program picks code by name, loads it or runs text as code while it is running",
+    SEVERAL_DEFINITIONS: "I couldn't tell which of the definitions runs",
+    CHOSEN_AT_RUN_TIME: "the program looks something up by a name it works out while it is running",
+    LOADED_AT_RUN_TIME: "the program loads code by name, or runs text as code, while it is running",
     STAR_IMPORT: "`import *` brings in names without listing them",
     DECORATED: "other code may run it at a moment I can't see, for example when a web page is opened",
-    MAYBE_FILES: "this looks like reading or writing a file, but I can't be sure",
+    MAYBE_FILES: "this looks like using a file, but I can't be sure",
+    MAYBE_CONTACT: "this uses part of a package made for contact with files, the network, a database or "
+    "other programs, but I don't know whether this part makes contact",
 }
 
 
@@ -85,13 +100,21 @@ class _Tour:
         self.explained: set[str] = set()
         self.tests = [path for path, facts in project.files.items() if facts.is_test]
         self.code = [path for path, facts in project.files.items() if not facts.is_test]
-        # Where each definition is called from, leaving out tests and code that calls itself.
+        # Who uses each definition and what each one uses, each once and leaving out tests.
         self.callers: dict[Place, list[Place]] = {}
         self.called: dict[Place, list[Place]] = {}
-        for caller, target, _ in project.calls:
-            if caller != target and not project.files[caller.path].is_test:
-                self.callers.setdefault(target, []).append(caller)
+        for caller, target in project.calls:
+            if not project.files[caller.path].is_test:
                 self.called.setdefault(caller, []).append(target)
+                if caller != target:
+                    self.callers.setdefault(target, []).append(caller)
+        # In how many files, and how often in each file, a name is defined.
+        self.files_with = Counter(
+            name for path in self.code for name in {name for name, _ in project.files[path].definitions}
+        )
+        self.times_in = Counter(
+            (path, name) for path, facts in project.files.items() for name, _ in facts.definitions
+        )
 
     # --- Writing ---
 
@@ -121,14 +144,37 @@ class _Tour:
             return self.word("environment variables")
         return self.word("database", "a database") if kind == DATABASE else _KINDS[kind]
 
-    def name(self, place: Place) -> str:
-        if not place.name:
-            return f"the main code of {show(place.path)}"
-        ending = "" if self.project.files[place.path].definitions[place.name].kind == "class" else "()"
-        return f"{show(place.name)}{ending}"
+    def definition(self, place: Place) -> Definition | None:
+        return self.project.files[place.path].definitions.get((place.name, place.number))
 
-    def names(self, places: Iterable[Place]) -> str:
-        return _some([self.name(place) for place in dict.fromkeys(places)])
+    def name(self, place: Place) -> str:
+        """What a place is called, without saying where it is."""
+        definition = self.definition(place)
+        if definition is None:
+            return f"the {self.word('main code')} of {show(place.path)}"
+        if definition.kind == UNNAMED:
+            text = f"an unnamed {self.word('function')}"
+        else:
+            text = show(definition.short) + ("" if definition.kind == CLASS else "()")
+        if definition.inside:
+            outer = self.definition(Place(place.path, definition.inside))
+            text += f" inside {show(definition.inside)}" + ("" if outer and outer.kind == CLASS else "()")
+        return text
+
+    def full_name(self, place: Place, with_file: bool = True) -> str:
+        """What a place is called, with its file or line if the name alone could mean another place."""
+        definition = self.definition(place)
+        if definition is None:
+            return self.name(place)
+        text = self.name(place)
+        if self.times_in[place.path, place.name] > 1 or definition.kind == UNNAMED:
+            text += f" at line {definition.line}"
+        return text + (f" in {show(place.path)}" if with_file and self.files_with[place.name] > 1 else "")
+
+    def names(self, places: Iterable[Place], near: Place) -> str:
+        shown = list(places)
+        texts = ["itself" if place == near else self.full_name(place) for place in shown[:MAX_NAMES]]
+        return _some(texts, len(shown))
 
     def spots(self, spots: Sequence[tuple[str, int]]) -> str:
         shown = [f"{show(path)} line {line}" for path, line in sorted(set(spots))[:MAX_EXAMPLES]]
@@ -142,7 +188,8 @@ class _Tour:
         self.lines.append("=" * len(self.lines[0]))
         if project.files:
             self.say(
-                f"I read {_count(len(project.files), 'Python file')}. I didn't run or change any of them."
+                f"I read {_count(len(project.files), f'{project.language} file')}. "
+                "I didn't run or change any of them."
             )
             self.start_here()
             self.important_places()
@@ -150,7 +197,9 @@ class _Tour:
             self.packages()
             self.outside_world()
         else:
-            self.say("I found no Python files that I could read here, so there is nothing to show.")
+            self.say(
+                f"I found no {project.language} files that I could read here, so there is nothing to show."
+            )
         self.secrets()
         self.not_sure()
         self.not_read()
@@ -165,22 +214,22 @@ class _Tour:
         starts = [start for start in project.starts if not project.files[start.place.path].is_test]
         for start in starts[:MAX_LISTED]:
             path = show(start.place.path)
-            if start.how == "command":
-                terminal = self.word("terminal")
-                self.say(
-                    f"Typing `{show(start.command)}` in a {terminal}, once the project is installed, "
-                    f"starts {self.name(start.place)}" + (f" in {path}." if start.place.name else "."),
-                    2,
-                    "- ",
+            at = f", at line {start.line}" if start.line else ""
+            if start.how == INSTALLED:
+                text = (
+                    f"Typing `{show(start.command)}` in a {self.word('terminal')}, once the project is "
+                    f"installed, starts {self.name(start.place)}"
+                    + (f" in {path}." if start.place.name else ".")
                 )
-            elif start.how == "package":
-                folder = path.rpartition("/")[0].rpartition("/")[2] or "this folder"
-                self.say(
-                    f"{path} runs when someone starts the whole folder with `python -m {folder}`.", 2, "- "
+            elif start.how == TYPED:
+                folder = f"the folder {show(start.folder)}" if start.folder else "the project's top folder"
+                text = (
+                    f"Typing `{show(start.command)}` in a {self.word('terminal')}, in {folder}, starts "
+                    f"{self.name(start.place)}{at}."
                 )
             else:
-                line = project.files[start.place.path].main_line
-                self.say(f"{path} can be started directly. Its starting point is line {line}.", 2, "- ")
+                text = f"{path} is made to be started{at}, but I couldn't tell exactly how to start it."
+            self.say(text, 2, "- ")
         if len(starts) > MAX_LISTED:
             self.say(f"and {len(starts) - MAX_LISTED} more.", 2, "- ")
         for command, target in project.unknown_commands[:MAX_LISTED]:
@@ -194,11 +243,8 @@ class _Tour:
                 "I couldn't tell where this program starts: I found none of the usual signs. It may be a "
                 f"{self.word('library')}."
             )
-        if project.has_setup_script:
-            self.say(
-                "There is also a setup.py file, which can create commands when the project is installed. "
-                "I couldn't tell whether it does, because finding out would mean running it."
-            )
+        for note in project.start_notes:
+            self.say(note)
 
     def pick_places(self) -> list[_Stop]:
         """The 3 to 5 most important places, by the rules in docs/interfaces.md."""
@@ -241,17 +287,17 @@ class _Tour:
             add(place, "\0".join(kinds[place]))
 
         biggest = sorted(
-            (-definition.length, path, definition.name)
+            (-definition.length, path, definition.name, number)
             for path in self.code
-            for definition in project.files[path].definitions.values()
-            if definition.kind != "method"
+            for (_, number), definition in project.files[path].definitions.items()
+            if definition.kind in (FUNCTION, CLASS) and not definition.inside
         )
-        for size, path, name in biggest:
+        for size, path, name, number in biggest:
             if len(stops) >= MIN_PLACES:
                 break
-            if Place(path, name) not in stops:
+            if Place(path, name, number) not in stops:
                 add(
-                    Place(path, name),
+                    Place(path, name, number),
                     f"It is one of the longest pieces of code here ({_count(-size, 'line')}).",
                 )
         return list(stops.values())
@@ -263,17 +309,19 @@ class _Tour:
             self.say("I found nothing that stands out. The files below are all there is.")
         for number, stop in enumerate(stops, start=1):
             place = stop.place
-            definition = self.project.files[place.path].definitions.get(place.name)
+            definition = self.definition(place)
             if definition:
-                kind = self.word(definition.kind)
+                name = self.name(place)
+                kind = "" if definition.kind == UNNAMED else f", a {self.word(definition.kind)}"
                 self.say(
-                    f"{self.name(place)}, a {kind} in {show(place.path)}, line {definition.line}",
+                    f"{name[0].upper() if not kind else name[0]}{name[1:]}{kind} in {show(place.path)}, "
+                    f"line {definition.line}",
                     0,
                     f"{number}. ",
                 )
                 summary = definition.summary
             else:
-                self.say(f"The main code of {show(place.path)}", 0, f"{number}. ")
+                self.say(f"The {self.word('main code')} of {show(place.path)}", 0, f"{number}. ")
                 summary = self.project.files[place.path].summary
             for reason in stop.reasons:
                 kinds = reason.split("\0")
@@ -283,9 +331,9 @@ class _Tour:
             if summary:
                 self.say(f"Its author says: {show(summary)}", 3)
             if place in self.called:
-                self.say(f"It {self.word('calls')} {self.names(self.called[place])}.", 3)
+                self.say(f"It {self.word('calls')} {self.names(self.called[place], place)}.", 3)
             if place in self.callers:
-                self.say(f"It is used by {self.names(self.callers[place])}.", 3)
+                self.say(f"It is used by {self.names(self.callers[place], place)}.", 3)
 
     def the_rest(self) -> None:
         self.heading("The rest of the code")
@@ -295,17 +343,21 @@ class _Tour:
             self.say(show(path), 0, "* ")
             if facts.summary:
                 self.say(f"Its author says: {show(facts.summary)}", 4)
-            for kind, plural in (("function", "functions"), ("class", "classes")):
-                found = [show(item.name) for item in facts.definitions.values() if item.kind == kind]
+            for kind, plural in ((FUNCTION, "functions"), (CLASS, "classes")):
+                found = [
+                    show(item.name)
+                    for item in facts.definitions.values()
+                    if item.kind == kind and not item.inside
+                ]
                 if found:
-                    self.say(
-                        f"{_count(len(found), self.word(kind), self.word(kind, plural))}: {_some(found)}", 4
-                    )
-            lines = 0
-            for caller, targets in self.called.items():
-                if caller.path == path and caller.name and lines < MAX_NAMES:
-                    self.say(f"{self.name(caller)} {self.word('calls')} {self.names(targets)}", 4)
-                    lines += 1
+                    word = self.word(kind, kind if len(found) == 1 else plural)
+                    self.say(f"{len(found):,} {word}: {_some(found)}", 4)
+            callers = [caller for caller in self.called if caller.path == path and caller.name]
+            for caller in callers[:MAX_NAMES]:
+                called = self.names(self.called[caller], caller)
+                self.say(f"{self.full_name(caller, with_file=False)} {self.word('calls')} {called}", 4)
+            if len(callers) > MAX_NAMES:
+                self.say(f"and {len(callers) - MAX_NAMES} more that call other code", 4)
             if not facts.definitions and not facts.summary:
                 self.say("No functions or classes of its own.", 4)
         if len(self.code) > MAX_REST:
@@ -319,18 +371,31 @@ class _Tour:
     def packages(self) -> None:
         self.heading("Code from outside the project")
         project = self.project
-        if not project.packages:
-            self.say("I found none: apart from its own files, it uses only what comes with Python.")
-        else:
+        incomplete = project.skipped or project.limits
+        if project.packages:
             self.say(f"Each of these is a {self.word('package')}:")
+        elif project.unclear_packages or LOADED_AT_RUN_TIME in project.unsure or incomplete:
+            self.say("I found none that I could be sure of.")
+        else:
+            self.say(
+                f"I found none: apart from its own files, it uses only what comes with {project.language}."
+            )
         for name, users in sorted(project.packages.items())[:MAX_REST]:
-            only = " (only in tests)" if set(users) <= set(self.tests) else ""
-            self.say(f"{show(name)}, used in {_some([show(user) for user in users])}{only}", 2, "- ")
+            always = [show(user) for user, sometimes in users.items() if not sometimes]
+            sometimes = [show(user) for user, sometimes in users.items() if sometimes]
+            text = show(name) + (f", used in {_some(always)}" if always else "")
+            if sometimes:
+                text += f", {'and ' if always else ''}used only in some cases in {_some(sometimes)}"
+            self.say(text + (" (only in tests)" if set(users) <= set(self.tests) else ""), 2, "- ")
         if len(project.packages) > MAX_REST:
             self.say(f"and {len(project.packages) - MAX_REST} more.", 2, "- ")
         if project.unclear_packages:
             names = _some([show(name) for name in sorted(project.unclear_packages)])
             self.say(f"I couldn't tell whether these are part of the project or come from outside: {names}.")
+        if LOADED_AT_RUN_TIME in project.unsure:
+            self.say("The program also loads code while it is running. I couldn't tell what that code uses.")
+        if incomplete:
+            self.say("Some files couldn't be read, so there may be more.")
 
     def outside_world(self) -> None:
         self.heading("Contact with the outside world")
@@ -379,6 +444,8 @@ class _Tour:
                     label = f"functions or classes handed to a {self.word('decorator')}"
                 elif reason == STAR_IMPORT:
                     label = f"an {self.word('import')} of everything at once"
+                elif reason == THROUGH_OBJECT:
+                    label = f"calls through an {self.word('object')}"
                 spots = unsure[reason]
                 self.say(
                     f"{label[0].upper()}{label[1:]}, {_count(len(spots), 'time')}: {meaning}. "
@@ -411,11 +478,10 @@ def _and(items: list[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
-def _some(items: list[str]) -> str:
+def _some(items: list[str], total: int = 0) -> str:
     """The first few items, and how many were left off."""
-    if len(items) <= MAX_NAMES:
-        return ", ".join(items)
-    return f"{', '.join(items[:MAX_NAMES])} and {len(items) - MAX_NAMES} more"
+    left_off = max(total, len(items)) - MAX_NAMES
+    return ", ".join(items[:MAX_NAMES]) + (f" and {left_off} more" if left_off > 0 else "")
 
 
 def write_tour(project: Project) -> str:

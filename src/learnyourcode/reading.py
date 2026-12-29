@@ -1,15 +1,14 @@
 """Safe reading of a project folder that is not trusted.
 
+This part knows nothing about any programming language: the caller says which files count, and parses them.
 Nothing here runs, imports or changes the project. Links are never followed, only ordinary files are
 opened, and every limit below is documented in docs/interfaces.md.
 """
 
-import io
 import itertools
 import os
 import re
 import stat
-import tokenize
 import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
@@ -22,29 +21,8 @@ MAX_ENTRIES = 100_000
 MAX_DEPTH = 25
 MAX_TEXT = 200
 
-PYTHON_SUFFIXES = (".py", ".pyw")
-LEFT_OUT_FOLDERS = frozenset(
-    {
-        ".eggs",
-        ".git",
-        ".hg",
-        ".mypy_cache",
-        ".nox",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".svn",
-        ".tox",
-        ".venv",
-        "__pycache__",
-        "build",
-        "dist",
-        "node_modules",
-        "site-packages",
-        "venv",
-    }
-)
-# Text encodings that take extremely long on a file built to be slow; no real source file uses them.
-REFUSED_ENCODINGS = frozenset({"idna", "punycode"})
+# Folders that never hold the project's own code, whatever the language.
+LEFT_OUT_FOLDERS = frozenset({".git", ".hg", ".svn", "build", "dist", "node_modules"})
 
 HIDDEN = "[hidden: it looks like a secret]"
 
@@ -61,6 +39,8 @@ _SECRET_PATTERNS = (
     re.compile(r"xox[abeoprs]-[0-9A-Za-z-]{10}"),  # Slack
     re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{16}|\bsk-[0-9A-Za-z_-]{20}"),
     re.compile(r"\beyJ[0-9A-Za-z_-]{10,2000}\.eyJ[0-9A-Za-z_-]{10}"),  # JSON web token
+    # A web address with a password in it. A placeholder such as {password} is fine.
+    re.compile(r"[a-z][a-z0-9+.-]{1,20}://[^\s/:@\"']{0,100}:(?![{<$%])[^\s/@\"']{1,200}@", re.IGNORECASE),
     # A quoted value given to a name such as password, secret, token or api_key.
     re.compile(
         _TELLTALE_NAME + r"[\w-]{0,40}[\"']?\]?\s{0,10}(?::[^=\"'\n]{1,60})?[=:]\s{0,10}[rbu]{0,2}"
@@ -90,6 +70,15 @@ class Skipped:
     reason: str
 
 
+@dataclass(frozen=True)
+class Selection:
+    """Which files a language is interested in."""
+
+    suffixes: tuple[str, ...]
+    left_out: frozenset[str] = frozenset()  # more folders to leave out
+    left_out_marker: str = ""  # a folder with a file of this name is left out too
+
+
 @dataclass
 class Listing:
     """What a walk of the project found. Paths are relative to the root and use forward slashes."""
@@ -105,11 +94,10 @@ class CannotRead(Exception):
     """One file can't be read; the message says why, in plain words."""
 
 
-def clean(text: str) -> str:
-    """Remove everything that could control a terminal or disguise the text, and shorten it."""
-    text = _ESCAPE_SEQUENCE.sub("", text[: MAX_TEXT * 20])
+def _printable(text: str) -> str:
+    """Remove everything that could control a terminal or disguise the text."""
     kept = []
-    for char in text:
+    for char in _ESCAPE_SEQUENCE.sub("", text[: MAX_TEXT * 20]):
         category = unicodedata.category(char)
         if char.isspace():
             kept.append(" ")
@@ -117,17 +105,35 @@ def clean(text: str) -> str:
             kept.append("?")
         elif not category.startswith("C"):
             kept.append(char)
-    result = "".join(kept).strip()
-    return result if len(result) <= MAX_TEXT else result[: MAX_TEXT - 3] + "..."
+    return "".join(kept).strip()
+
+
+def _shortened(text: str) -> str:
+    """Cut a long text, between words if possible."""
+    if len(text) <= MAX_TEXT:
+        return text
+    cut = text[: MAX_TEXT - 3]
+    return cut[: cut.rfind(" ") if " " in cut[MAX_TEXT // 2 :] else None].rstrip() + "..."
 
 
 def show(text: str) -> str:
-    """Make text from the project fit to print: cleaned, and hidden if it looks like a secret."""
-    cleaned = clean(text)
+    """Make text from the project fit to print: cleaned, shortened, and hidden if it looks like a secret."""
+    cleaned = _printable(text)
+    # Checked before it is shortened, so that a secret can't slip through with its end cut off.
     for candidate in (text[: MAX_TEXT * 20], cleaned):
         if _SPOKEN_SECRET.search(candidate) or any(p.search(candidate) for p in _SECRET_PATTERNS):
             return HIDDEN
-    return cleaned
+    return _shortened(cleaned)
+
+
+def summarize(description: str) -> str:
+    """The first sentence of an author's description, fit to print."""
+    paragraph = re.split(r"\n[ \t]*\n", description.strip()[: MAX_TEXT * 20], maxsplit=1)[0]
+    # Lines such as "~~~~~" only underline a title.
+    paragraph = "\n".join(line for line in paragraph.split("\n") if re.search(r"\w", line))
+    # A sentence ends at . ! or ? before a space, unless a small letter follows or it is "e.g." or "i.e.".
+    end = re.search(r"(?<!\be\.g)(?<!\bi\.e)[.!?](?=\s+[^a-z\s]|\s*$)", paragraph)
+    return show(" ".join((paragraph[: end.end()] if end else paragraph).split()))
 
 
 def secret_lines(text: str) -> list[int]:
@@ -156,8 +162,8 @@ def _entries(folder: Path, limit: int) -> list[os.DirEntry[str]]:
         return sorted(itertools.islice(found, limit), key=lambda entry: entry.name)
 
 
-def list_project(folder: Path) -> Listing:
-    """Find the Python files in a project, nearest the top first."""
+def list_project(folder: Path, selection: Selection) -> Listing:
+    """Find a project's files of code, nearest the top first."""
     root = _resolved(folder)
     try:
         if root is None or not root.is_dir():
@@ -180,8 +186,8 @@ def list_project(folder: Path) -> Listing:
             listing.limits.append(f"I stopped after looking at {MAX_ENTRIES:,} files and folders.")
             return listing
         budget -= len(entries)
-        if prefix and any(entry.name == "pyvenv.cfg" for entry in entries):
-            listing.left_out.append(prefix)  # a virtual environment, whatever its name
+        if prefix and any(entry.name == selection.left_out_marker for entry in entries):
+            listing.left_out.append(prefix)
             continue
         for entry in entries:
             path = prefix + entry.name
@@ -191,15 +197,15 @@ def list_project(folder: Path) -> Listing:
             elif is_link:
                 pass  # it leads to something inside the project, which the walk meets anyway
             elif is_folder:
-                if entry.name in LEFT_OUT_FOLDERS:
+                if entry.name in LEFT_OUT_FOLDERS or entry.name in selection.left_out:
                     listing.left_out.append(path + "/")
                 elif depth >= MAX_DEPTH:
                     listing.skipped.append(Skipped(path + "/", f"more than {MAX_DEPTH} folders deep"))
                 else:
                     waiting.append((path + "/", depth + 1))
-            elif entry.name.lower().endswith(PYTHON_SUFFIXES):
+            elif entry.name.lower().endswith(selection.suffixes):
                 if len(listing.files) >= MAX_FILES:
-                    listing.limits.append(f"I stopped after {MAX_FILES:,} Python files.")
+                    listing.limits.append(f"I stopped after {MAX_FILES:,} files of code.")
                     return listing
                 listing.files.append(path)
     return listing
@@ -226,15 +232,3 @@ def read_bytes(root: Path, path: str) -> bytes:
     if len(data) > MAX_FILE_BYTES:
         raise CannotRead(f"bigger than {MAX_FILE_BYTES:,} bytes")
     return data
-
-
-def decode_python(data: bytes) -> str:
-    """Decode Python source the way Python does, including a "coding" line (PEP 263)."""
-    try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        if encoding.lower() in REFUSED_ENCODINGS:
-            raise CannotRead("its text encoding is not supported")
-        text = data.decode(encoding)
-    except (SyntaxError, ValueError, LookupError) as error:  # UnicodeDecodeError is a ValueError
-        raise CannotRead("its text can't be decoded") from error
-    return text.replace("\r\n", "\n").replace("\r", "\n")
