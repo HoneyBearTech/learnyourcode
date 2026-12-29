@@ -8,11 +8,13 @@ learnyourcode is a Python command-line program that runs on your own computer. I
 | --- | --- |
 | `src/learnyourcode/cli.py` | Parses the arguments, runs the command, returns the exit status |
 | `src/learnyourcode/__main__.py` | Lets `python -m learnyourcode` start the same program |
-| `src/learnyourcode/reading.py` | Reads an untrusted folder safely: finds the files, enforces the limits, cleans text before it is shown, spots possible secrets |
-| `src/learnyourcode/python_reader.py` | The only part that knows Python: parses the files with the standard library and works out starts, calls, packages and outside contact, without importing or running anything |
-| `src/learnyourcode/tour.py` | Turns those facts into the tour's text |
+| `src/learnyourcode/reading.py` | Reads an untrusted folder safely, for any language: finds the files with the endings it is given, enforces the limits on size, count and depth, cleans text before it is shown, spots possible secrets |
+| `src/learnyourcode/project.py` | The facts about a project in terms that fit any language: places, definitions, calls, contacts, starts, and what couldn't be told |
+| `src/learnyourcode/python_reader.py` | Knows Python: says which files count, parses them with the standard library and fills in those facts, without importing or running anything |
+| `src/learnyourcode/python_contacts.py` | The Python functions that touch the outside world |
+| `src/learnyourcode/tour.py` | Turns the facts into the tour's text. It doesn't depend on the Python modules |
 
-`map` goes through them in that order: `cli.py` asks `python_reader.py` for the facts, which reads every file through `reading.py`, and hands them to `tour.py`. The language-specific part is kept in one module so that another language could be added beside it.
+For `map`, `cli.py` asks `python_reader.py` for the facts, which finds and reads every file through `reading.py`. Then it hands the facts to `tour.py`. Another language would need its own reader that fills in the same facts; the walker and the tour can be reused. A few of the tour's explanations, such as the one for `import *`, are worded with Python in mind.
 
 ## Actors and actions
 

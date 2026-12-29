@@ -6,7 +6,7 @@ The program prints its version, its help or, with `map`, a guided tour. `map` re
 
 ### Starting it safely
 
-Use the `learnyourcode` command. `python -m learnyourcode` makes Python look for its own modules in the current folder first, so inside a hostile project a file with the right name could run. The program stops that as soon as it starts, but Python loads a few modules before then. If you need that form inside a project you don't trust, use `python -P -m learnyourcode`, which leaves the current folder out.
+Use the `learnyourcode` command. `python -m learnyourcode` makes Python look for its own modules in the current folder first, so inside a hostile project a file with the right name could run. The program stops that as soon as it starts, but Python loads a few modules before then. A file or folder named `learnyourcode` in the project even replaces the whole program. So on a project you don't trust, use the installed `learnyourcode` command. If you need the other form there, use `python -P -m learnyourcode`, which leaves the current folder out.
 
 ## Requirements for the tours and drills
 

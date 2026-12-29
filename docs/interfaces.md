@@ -9,7 +9,7 @@ The only external interface is the command line. There is no network API, config
 | none, `-h` or `--help` | help on standard output | 0 |
 | `--version` | `learnyourcode <version>` on standard output | 0 |
 | `map <folder>` | a guided tour on standard output | 0 |
-| `map <folder>`, if the folder is missing, is not a folder or can't be opened | an error on standard error | 3 |
+| `map <folder>`, if the folder is missing, is not a folder, can't be opened or is an empty text | an error on standard error | 3 |
 | `map -h` or `map --help` | help for `map` on standard output | 0 |
 | anything else | usage error on standard error | 2 |
 
@@ -30,21 +30,25 @@ Prints a tour of the Python project in the folder, in plain English. It has no o
 | Limit | Value | Beyond it |
 | --- | --- | --- |
 | Size of one file | 1,000,000 bytes | The file is listed as not read |
+| Complexity of one file | 200,000 parts (words and signs, or pieces of Python's syntax tree) | The file is listed as not read |
+| Length of one name in the code | 250 characters, or 250 parts joined by dots | The file is listed as not read |
 | Depth of folders | 25 | The folder is listed as not read |
-| Python files | 2,000 | Reading stops, and the tour says it is incomplete |
+| Files of code | 2,000 | Reading stops, and the tour says it is incomplete |
 | Files and folders looked at | 100,000 | Reading stops, and the tour says it is incomplete |
-| Python code in total | 20,000,000 bytes | Reading stops, and the tour says it is incomplete |
+| Code in total | 20,000,000 bytes, or 4,000,000 parts of the syntax tree | Reading stops, and the tour says it is incomplete |
 
 Long lists in the tour are cut, with the number of items left off. A text from the project longer than 200 characters is shortened.
 
-A file is listed as not read, with the reason, if it is not an ordinary file, its text can't be decoded, or it isn't valid code for the Python version that runs learnyourcode.
+A file is listed as not read, with the reason, if it is not an ordinary file, its text can't be decoded, it uses an uncommon text encoding, or it isn't valid code for the Python version that runs learnyourcode. That includes code Python only refuses when it compiles it, such as a `return` outside a function; the check compiles the code but doesn't run it.
+
+The limits keep memory use down and stop a single file from holding up the tour for long. A project built to be slow, right up to every limit, can still take several minutes; stopping the program with Ctrl+C is safe.
 
 ### How the most important places are picked
 
 In this order, up to five, each place once:
 
-1. Up to two places where the program starts: commands in `pyproject.toml`, `__main__.py` files and `if __name__ == "__main__"` blocks.
-2. The two functions or classes used from the most places, if that is at least two places. Uses in tests don't count.
+1. Up to two places where the program starts: commands in `pyproject.toml`, `__main__.py` files and `if __name__ == "__main__"` blocks. A command to type is only shown when the project's layout makes it certain.
+2. The two functions or classes used from the most places, if that is at least two places. A place is another function, a class or the main code of a file, and counts once however often it makes the call. Uses in tests and in the function itself don't count.
 3. The two places that touch the outside world in the most ways.
 4. If that gives fewer than three: the longest functions and classes, until there are three.
 
@@ -52,10 +56,14 @@ Tests are never picked. A file counts as a test if it is in a folder named `test
 
 ### What "couldn't tell" means
 
-A connection is only shown if the text of the code settles it. These are counted as "couldn't tell": calls through an object (`thing.save()`), names with more than one possible meaning, `getattr`, `eval`, `exec` and imports made while the program runs, `import *`, and functions handed to a decorator that may register them with a framework.
+A connection is only shown if the text of the code settles it. These are counted as "couldn't tell": calls through an object (`thing.save()`), names with more than one possible meaning or definition, `getattr`, `eval`, `exec` and imports made while the program runs, `import *`, and functions handed to a decorator that may register them with a framework.
+
+### What counts as contact with the outside world
+
+Only calls to functions known to make contact, such as `open`, `os.path.exists`, `requests.get`, `sqlite3.connect` and `subprocess.run`, and any use of `os.environ`. Creating a connection, a client or a session counts. The list is in [`python_contacts.py`](../src/learnyourcode/python_contacts.py). Other functions of the same modules are counted as "couldn't tell".
 
 ### Possible secrets
 
-A line is listed if it holds a private key header, a well-known kind of key or token, or a quoted value given to a name such as `password`, `secret`, `token` or `api_key`. Only the file and line are shown. Text from the project that looks like a secret is replaced by `[hidden: it looks like a secret]`. This is a small set of patterns: it misses some secrets and flags some harmless lines.
+A line is listed if it holds a private key header, a well-known kind of key or token, a web address with a password in it, or a quoted value given to a name such as `password`, `secret`, `token` or `api_key`. Only the file and line are shown. Text from the project that looks like a secret is replaced by `[hidden: it looks like a secret]`, and so are error messages that would repeat such a text. This is a small set of patterns: it misses some secrets and flags some harmless lines.
 
 **Planned:** a command for drills.
