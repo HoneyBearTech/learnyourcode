@@ -6,8 +6,13 @@ learnyourcode is a Python command-line program that runs on your own computer. I
 
 | Part | Role |
 | --- | --- |
-| `src/learnyourcode/cli.py` | Parses the arguments, prints the version or the help, returns the exit status |
+| `src/learnyourcode/cli.py` | Parses the arguments, runs the command, returns the exit status |
 | `src/learnyourcode/__main__.py` | Lets `python -m learnyourcode` start the same program |
+| `src/learnyourcode/reading.py` | Reads an untrusted folder safely: finds the files, enforces the limits, cleans text before it is shown, spots possible secrets |
+| `src/learnyourcode/python_reader.py` | The only part that knows Python: parses the files with the standard library and works out starts, calls, packages and outside contact, without importing or running anything |
+| `src/learnyourcode/tour.py` | Turns those facts into the tour's text |
+
+`map` goes through them in that order: `cli.py` asks `python_reader.py` for the facts, which reads every file through `reading.py`, and hands them to `tour.py`. The language-specific part is kept in one module so that another language could be added beside it.
 
 ## Actors and actions
 
@@ -20,7 +25,6 @@ learnyourcode is a Python command-line program that runs on your own computer. I
 
 ## Planned
 
-- **Guided tours** that explain a Python project you point the program at.
-- **Repair drills** that give you something to fix in that project.
+- **Repair drills** that give you something to fix in a copy of your project.
 
-Both work offline and need no API key. How they are built is not decided yet; the constraints they must meet are in [security.md](security.md).
+They will work offline and need no API key, like the tours. The constraints they must meet are in [security.md](security.md).

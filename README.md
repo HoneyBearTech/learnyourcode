@@ -9,7 +9,7 @@
 Understand, fix and secure the code your AI agent wrote. Guided tours and hands-on repair drills using your own Python project. Runs offline, no API key. Works alongside Claude, Codex and other coding agents.
 
 > [!NOTE]
-> Early development. The command line installs and answers `--version` and `--help`; the tours and drills are not built yet. See the [roadmap](docs/roadmap.md).
+> Early development. The guided tour, `learnyourcode map`, works; the repair drills are not built yet. See the [roadmap](docs/roadmap.md).
 
 ## Documentation
 
@@ -27,8 +27,20 @@ There is no release yet. To run it from source you need Python 3.11 or newer and
 ```bash
 git clone https://github.com/HoneyBearTech/learnyourcode.git
 cd learnyourcode
-uv run learnyourcode --help
+uv run learnyourcode map path/to/your/project
 ```
+
+## The guided tour
+
+`learnyourcode map` is for people who have a Python project they didn't write line by line, for example because an AI coding agent wrote most of it, and who want to know their way around. You don't need much coding background: technical words are explained the first time they appear.
+
+It shows where the program starts, the three to five most important places, what each file contains, which outside packages it uses, and where it touches files, the network, environment variables, databases or other programs. It also lists lines that may hold a password or key, without showing the value.
+
+What it can't do:
+
+- It only reads the code, so it can't see what happens while the program runs. Where it isn't sure, it says "couldn't tell".
+- It reads Python files only.
+- It doesn't judge the code. A finished tour does not mean the code is correct or secure.
 
 ## Usage
 
@@ -36,6 +48,7 @@ uv run learnyourcode --help
 | --- | --- |
 | `learnyourcode` or `learnyourcode --help` | Print the help |
 | `learnyourcode --version` | Print the version |
+| `learnyourcode map <folder>` | Print a guided tour of the Python project in that folder |
 
 ## Configuration
 
@@ -43,7 +56,7 @@ None. There are no settings, environment variables or API keys.
 
 ## Running it securely
 
-Today the program only prints text: it reads no project files and opens no network connection. The rules the tours and drills will have to follow are in the [security requirements](docs/security.md). Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
+`learnyourcode map` reads your project's files. It doesn't run or change them, and it opens no network connection. If you don't trust the project, don't start the program from inside its folder with `python -m learnyourcode`; use the `learnyourcode` command ([why](docs/security.md#starting-it-safely)). The rules the tours follow, and the drills will have to follow, are in the [security requirements](docs/security.md). Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 
 This repository is the whole project; there are no subprojects or companion repositories.
 
