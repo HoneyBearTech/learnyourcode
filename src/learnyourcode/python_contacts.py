@@ -1,7 +1,8 @@
 """The Python functions that touch the outside world, by full name.
 
-Only these are reported as contact. Any other function of a module in `CONTACT_MODULES` is reported as
-"couldn't tell". Creating a connection, a client or a session counts as contact.
+Only these are reported as contact, some of them only when their first argument settles it. Any other
+function of a module in `CONTACT_MODULES`, unless it is in `HARMLESS`, is reported as "couldn't tell".
+Creating a connection, a client or a session counts as contact.
 """
 
 from learnyourcode.project import COMMANDS, DATABASE, ENVIRONMENT, FILES, NETWORK
@@ -18,8 +19,9 @@ _FILE_CALLS = {
     "zipfile": "ZipFile is_zipfile",
     "tarfile": "open is_tarfile",
     "os": (
-        "open listdir scandir walk fwalk stat lstat statvfs access mkdir makedirs mkfifo remove unlink rmdir "
-        "removedirs rename renames replace link symlink readlink chmod chown lchown truncate utime"
+        "open chdir getcwd getcwdb listdir scandir walk fwalk stat lstat fstat statvfs access mkdir "
+        "makedirs mkfifo remove unlink rmdir removedirs rename renames replace link symlink readlink "
+        "chmod chown lchown truncate utime"
     ),
     "os.path": (
         "exists lexists isfile isdir islink isjunction ismount getsize getmtime getatime getctime "
@@ -35,9 +37,7 @@ _FILE_CALLS = {
         "copy copy2 copyfile copymode copystat copytree move rmtree make_archive unpack_archive disk_usage "
         "chown which"
     ),
-    "tempfile": (
-        "TemporaryFile NamedTemporaryFile TemporaryDirectory SpooledTemporaryFile mkstemp mkdtemp mktemp"
-    ),
+    "tempfile": ("TemporaryFile NamedTemporaryFile TemporaryDirectory mkstemp mkdtemp mktemp"),
 }
 _NETWORK_CALLS = {
     "socket": (
@@ -102,10 +102,37 @@ CONTACTS = {
 
 # Modules that exist to make contact, so an unlisted function of theirs might too.
 CONTACT_MODULES = frozenset(
-    {"shutil", "tempfile", "subprocess", "pty"}
+    {"os", "os.path", "shutil", "tempfile", "subprocess", "pty"}
     | {name for name in _NETWORK_CALLS if name != "asyncio"}
     | {name for name in _DATABASE_CALLS if not name.startswith("sqlalchemy")}
 )
+
+# Functions of `os` that only work on text or ask about the running program itself.
+HARMLESS = frozenset(
+    f"os.{name}"
+    for name in (
+        "fspath fsencode fsdecode strerror urandom cpu_count getpid getppid getuid geteuid getgid getegid "
+        "path.join path.basename path.dirname path.split path.splitext path.splitdrive path.splitroot "
+        "path.normpath path.normcase path.isabs path.commonprefix path.commonpath"
+    ).split()
+)
+
+# These work on a file or an address, or on something in memory. What the first argument has to be for
+# contact to be certain; `_FileReader.first_argument` in python_reader.py says what it is.
+NEEDED_TARGETS = {
+    **dict.fromkeys(
+        (
+            "gzip.open gzip.GzipFile bz2.open bz2.BZ2File lzma.open lzma.LZMAFile zipfile.ZipFile "
+            "zipfile.is_zipfile tarfile.open tarfile.is_tarfile"
+        ).split(),
+        ("text",),
+    ),
+    **dict.fromkeys("sqlite3.connect aiosqlite.connect duckdb.connect".split(), ("text",)),
+    **dict.fromkeys("urllib.request.urlopen urllib.request.urlretrieve".split(), ("url",)),
+    **dict.fromkeys(
+        "sqlalchemy.create_engine sqlalchemy.ext.asyncio.create_async_engine".split(), ("address",)
+    ),
+}
 
 # On an object of unknown type, these names suggest a file but prove nothing.
 FILE_METHODS = frozenset(

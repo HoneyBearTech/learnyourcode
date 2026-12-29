@@ -11,18 +11,19 @@ import codecs
 import contextlib
 import functools
 import io
+import itertools
 import keyword
 import os
 import re
 import sys
 import tokenize
 import tomllib
+import unicodedata
 import warnings
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TypeVar
 
 from learnyourcode.project import (
     CHOSEN_AT_RUN_TIME,
@@ -49,7 +50,7 @@ from learnyourcode.project import (
     Project,
     Start,
 )
-from learnyourcode.python_contacts import CONTACT_MODULES, CONTACTS, FILE_METHODS
+from learnyourcode.python_contacts import CONTACT_MODULES, CONTACTS, FILE_METHODS, HARMLESS, NEEDED_TARGETS
 from learnyourcode.reading import (
     MAX_TOTAL_BYTES,
     CannotRead,
@@ -83,28 +84,29 @@ SELECTION = Selection(
 MAX_PARTS = 200_000
 MAX_TOTAL_PARTS = 4_000_000
 MAX_NAME = 250
+MAX_KEY_PARTS = 1_000  # in a line of pyproject.toml
+# How many imports may be followed, in all, to find out which commands surely start the program.
+MAX_START_STEPS = 200_000
 
 # Only encodings known to decode quickly. Some others take extremely long on a file built for that.
 _ENCODINGS = re.compile(
     r"utf-8(-sig)?|ascii|iso8859-\d+|cp\d+|koi8-[a-z]|mac-[a-z]+|gb\w+|big5\w*|euc_\w+|shift_jis\w*"
 )
 _TOKEN = re.compile(r"\w+|[^\w \t]")
+# As Python splits code: any character above ASCII can be part of a name until it is checked, much later.
+_IMPORT = re.compile(r"(?<![0-9A-Za-z_\x80-\U0010ffff])(?:import|from)(?![0-9A-Za-z_\x80-\U0010ffff])")
+_IMPORTED = re.compile(
+    r"(?:[ \t\f]|\\\n)*+"
+    r"(?:(?P<sign>[.,])|(?!(?:import|from)(?![0-9A-Za-z_\x80-\U0010ffff]))(?P<name>[0-9A-Za-z_\x80-\U0010ffff]++))"
+)
+# The fields of the syntax tree that hold names; other texts, such as strings, may be long.
+_NAME_FIELDS = ("name", "id", "attr", "arg", "asname", "module", "names", "rest")
+_TOO_LONG = "_name_that_is_too_long_"
 _ENVIRONMENTS = ("os.environ", "os.environb")
 _CHOSEN = frozenset({"builtins.getattr"})
-_LOADED = frozenset(
-    {
-        "builtins.__import__",
-        "builtins.eval",
-        "builtins.exec",
-        "importlib.__import__",
-        "importlib.import_module",
-        "importlib.reload",
-        "importlib.util.module_from_spec",
-        "importlib.util.spec_from_file_location",
-        "runpy.run_module",
-        "runpy.run_path",
-    }
-)
+_PLAIN_PATH = re.compile(r"\w[\w./-]*", re.ASCII)
+_ADDRESS = re.compile(r"\w[\w+.-]*://.")
+_NETWORK_ADDRESS = re.compile(r"(?:https?|ftp)://.", re.IGNORECASE)
 # Decorators that only adjust a function; anything else might hand it to a framework that calls it.
 _PLAIN_DECORATORS = frozenset(
     {
@@ -171,18 +173,31 @@ class Local:
 Meaning = Reference | Local | None
 
 
+def _loads_code(meaning: Meaning) -> bool:
+    """Whether a name gives access to loading more code, or to running text as code."""
+    if not isinstance(meaning, Reference) or meaning.base is not None:
+        return False
+    name = str(meaning)
+    return name in {"builtins", "builtins.__import__", "builtins.eval", "builtins.exec", "importlib"} or (
+        name.startswith(("importlib.", "runpy.", "pkgutil."))
+        and not name.startswith(("importlib.metadata", "importlib.resources"))
+    )
+
+
 @dataclass(slots=True)
 class _Parsed:
     """One file: the facts for the tour, and the loose ends that need the other files."""
 
     facts: FileFacts
-    parts: int = 0
     exports: dict[str, Meaning] = field(default_factory=dict)
     how_many: Counter[str] = field(default_factory=Counter)  # definitions with the same name
     main_line: int = 0
-    imports: list[tuple[Reference, bool]] = field(default_factory=list)  # and whether it is conditional
-    calls: list[tuple[Place, Reference | Local, int]] = field(default_factory=list)
-    uses: list[tuple[Place, int]] = field(default_factory=list)  # of environment variables
+    only_imports: bool = False
+    loads_code: bool = False
+    imports: dict[Reference, bool] = field(default_factory=dict)  # and whether it is always conditional
+    # The last item says what the first argument is; see `_FileReader.first_argument`.
+    calls: list[tuple[Place, Reference | Local, int, str]] = field(default_factory=list)
+    uses: list[tuple[Place, Reference, int]] = field(default_factory=list)  # maybe of environment variables
     unsure: list[tuple[str, int]] = field(default_factory=list)
 
 
@@ -296,20 +311,37 @@ def _is_test(path: str) -> bool:
     )
 
 
+def _is_import_or_label(node: ast.stmt) -> bool:
+    """An import, a description, or a line such as `__all__ = [...]`."""
+    if isinstance(node, ast.Assign):
+        return all(isinstance(name, ast.Name) and name.id.startswith("__") for name in node.targets)
+    is_text = isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+    return is_text or isinstance(node, ast.Import | ast.ImportFrom)
+
+
 class _FileReader:
     """Collects the facts of one file. It keeps its own to-do list, so deep nesting can't exhaust it."""
 
-    def __init__(self, path: str, tree: ast.Module, parts: int) -> None:
+    def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
         self.folder = path.rpartition("/")[0]
         self.facts = FileFacts(path, summarize(ast.get_docstring(tree) or ""), _is_test(path))
-        self.parsed = _Parsed(self.facts, parts)
+        self.parsed = _Parsed(self.facts)
         self.parsed.main_line = next((node.lineno for node in tree.body if _is_main_check(node)), 0)
+        self.parsed.only_imports = all(_is_import_or_label(node) for node in tree.body)
         self.has_star = False
+        # Names that some function gives a new meaning from the inside, or that belong to a type.
+        self.rebound: set[str] = set()
+        self.rebound_by_inner: set[str] = set()
         module = _Scope(_names_in(tree.body, self.folder, "", False), None, Place(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Global):
                 module.names.update(dict.fromkeys(node.names))
+                self.rebound.update(node.names)
+            elif isinstance(node, ast.Nonlocal):
+                self.rebound_by_inner.update(node.names)
+            elif isinstance(node, _Function | ast.ClassDef):
+                self.rebound.update(parameter.name for parameter in getattr(node, "type_params", ()))
             elif isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
                 self.has_star = True
         self.parsed.exports = module.names
@@ -332,9 +364,10 @@ class _FileReader:
             self.visit_class(node, scope, sometimes)
             return
         if isinstance(node, ast.Import | ast.ImportFrom):
-            self.parsed.imports.extend(
-                (imported, sometimes) for _, _, imported in _import_references(node, self.folder)
-            )
+            for _, _, imported in _import_references(node, self.folder):
+                self.parsed.imports[imported] = self.parsed.imports.get(imported, True) and sometimes
+                if imported != Reference(("importlib",)):
+                    self.note_loading(imported, node)
             if isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
                 self.unsure(STAR_IMPORT, node)
         elif isinstance(node, ast.Call):
@@ -342,15 +375,27 @@ class _FileReader:
         elif isinstance(node, ast.Attribute | ast.Name):
             # A chain such as a.b.c is looked at once, as a whole, and then left behind.
             meaning = self.meaning(node, scope)
+            self.note_loading(meaning, node)
             if isinstance(meaning, Reference) and ".".join(meaning.parts[:2]) in _ENVIRONMENTS:
-                self.parsed.uses.append((scope.owner, node.lineno))
+                self.parsed.uses.append((scope.owner, meaning, node.lineno))
             start: ast.expr = node
             while isinstance(start, ast.Attribute):
                 start = start.value
             if not isinstance(start, ast.Name):
                 self.later([start], scope, sometimes)
             return
+        elif isinstance(node, ast.AnnAssign):
+            # Annotations are descriptions, and often never run. Here and below they are left out.
+            self.later([node.target, *([node.value] if node.value else [])], scope, sometimes)
+            return
+        elif type(node).__name__ == "TypeAlias":  # new in Python 3.12
+            return
         self.later(ast.iter_child_nodes(node), scope, sometimes or isinstance(node, _SOMETIMES))
+
+    def note_loading(self, meaning: Meaning, node: ast.expr | ast.stmt) -> None:
+        if _loads_code(meaning):
+            self.parsed.loads_code = True
+            self.unsure(LOADED_AT_RUN_TIME, node)
 
     def visit_function(self, node: _Function | ast.Lambda, scope: _Scope, sometimes: bool) -> None:
         arguments = node.args
@@ -368,7 +413,8 @@ class _FileReader:
                 owner = scope.owner
             else:
                 owner = self.define(node, node.name, METHOD if scope.is_class else FUNCTION, scope)
-        self.later([arguments], scope, sometimes)  # default values belong to the outer code
+        defaults = [*arguments.defaults, *(value for value in arguments.kw_defaults if value)]
+        self.later(defaults, scope, sometimes)  # they belong to the outer code
         names = _names_in(body, self.folder, owner.name, False)
         names.update({argument.arg: None for argument in every})
         self.later(body, _Scope(names, scope.for_functions(), owner), sometimes)
@@ -400,7 +446,7 @@ class _FileReader:
         for decorator in node.decorator_list:
             called = decorator.func if isinstance(decorator, ast.Call) else decorator
             meaning = self.meaning(called, scope)
-            name = str(meaning) if isinstance(meaning, Reference) else ""
+            name = str(meaning) if isinstance(meaning, Reference) and meaning.base is None else ""
             names.add(name)
             is_property_part = isinstance(called, ast.Attribute) and called.attr in {
                 "setter",
@@ -415,11 +461,37 @@ class _FileReader:
     def visit_call(self, node: ast.Call, scope: _Scope) -> None:
         meaning = self.meaning(node.func, scope)
         if meaning is not None:
-            self.parsed.calls.append((scope.owner, meaning, node.lineno))
+            self.parsed.calls.append((scope.owner, meaning, node.lineno, self.first_argument(node, scope)))
         elif not isinstance(node.func, ast.Attribute):
             self.unsure(UNKNOWN_NAME, node)
         elif not isinstance(node.func.value, _LITERALS):  # "a".join(...) needs no explaining
             self.unsure(MAYBE_FILES if node.func.attr in FILE_METHODS else THROUGH_OBJECT, node)
+
+    def first_argument(self, node: ast.Call, scope: _Scope) -> str:
+        """What a call surely works on: "url", "address" or "text" (such as a file name). Empty if unsure."""
+        names = ("file", "filename", "name", "url", "database")
+        given = [*node.args, *(keyword.value for keyword in node.keywords if keyword.arg in names)]
+        is_plain = not any(isinstance(argument, ast.Starred) for argument in node.args)
+        # A third argument, or one called `fileobj`, can be an object to use in place of the file.
+        if not given or not is_plain or len(node.args) > 2:
+            return ""
+        if any(keyword.arg in {None, "fileobj"} for keyword in node.keywords):
+            return ""
+        first = given[0]
+        if isinstance(first, ast.JoinedStr) and first.values:
+            first = first.values[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            text = first.value
+            if _NETWORK_ADDRESS.match(text):
+                return "url"
+            if not text or ":memory:" in text or text.startswith(("file:", "data:")):
+                return ""
+            return "address" if _ADDRESS.match(text) else "text" if "://" not in text else ""
+        if isinstance(first, ast.Call):
+            meaning = self.meaning(first.func, scope)
+            if meaning == Reference(("os",), ("path", "join")):
+                return "text"
+        return "text" if self.is_path(first, scope) else ""
 
     def meaning(self, node: ast.expr, scope: _Scope) -> Meaning:
         """What an expression such as `name` or `name.part.part` stands for."""
@@ -466,13 +538,21 @@ class _FileReader:
             names.insert(0, node.attr)
             node = node.value
         found = self.look_up(node.id, scope) if isinstance(node, ast.Name) else None
-        return isinstance(found, Reference) and (*found.parts, *names) == ("pathlib", "Path")
+        return (
+            isinstance(found, Reference)
+            and found.base is None
+            and (*found.parts, *names) == ("pathlib", "Path")
+        )
 
     def look_up(self, name: str, scope: _Scope) -> Meaning:
+        if name in self.rebound:
+            return None
         here: _Scope | None = scope
         while here:
             if name in here.names:
-                return here.names[name]
+                # Seen from a class's own code, a name can still mean something outside the class.
+                changes = here.is_class or (name in self.rebound_by_inner and here.parent is not None)
+                return None if changes else here.names[name]
             here = here.parent
         # A star import could have replaced a built-in name, so then it isn't certain.
         return Reference(("builtins",), (name,)) if name in _BUILTINS and not self.has_star else None
@@ -491,115 +571,167 @@ def decode_python(data: bytes) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _check_size(text: str) -> None:
-    """Refuse a file that would make the parser itself need a lot of memory.
+def _count_words(text: str) -> int:
+    """How many words and signs a file has, but no more than one above the limit."""
+    return sum(1 for _ in itertools.islice(_TOKEN.finditer(text), MAX_PARTS + 1))
 
-    That is one with very many words and signs, or with a very long name such as a.b.c.d (an import copies
-    the first half of the name again for every part).
+
+def _shorten_imported_names(text: str) -> str:
+    """Replace every very long name such as a.b.c.d after `import` or `from` by `_TOO_LONG`.
+
+    For each part of an imported name, Python's parser makes a new copy of the name so far, so this has to
+    happen before the file is parsed. A comment or a string can hold the same text. That is harmless there,
+    and only the parser can surely tell the difference: if it finds `_TOO_LONG` as a name, the file is
+    refused.
     """
-    chain = 0
-    was_dot = False
-    for count, match in enumerate(_TOKEN.finditer(text)):
-        piece = match.group()
-        if piece == ".":
-            was_dot = True
-        elif piece not in "\\\n":
-            chain = chain + 1 if was_dot else 0
-            was_dot = False
-        if count >= MAX_PARTS or chain > MAX_NAME:
-            raise CannotRead("its code is too complex")
+    pieces: list[str] = []
+    copied = position = 0
+    while found := _IMPORT.search(text, position):
+        position = start = found.end()
+        length = 0
+        after_name = False
+        while True:
+            part = _IMPORTED.match(text, position)
+            name = part["name"] if part else None
+            if part is None or part["sign"] == "," or (name and after_name):  # the end of one name
+                if length > MAX_NAME:
+                    pieces += [text[copied:start], f" {_TOO_LONG} "]
+                    copied = position
+                if part is None:
+                    break
+                start, length = part.end() if part["sign"] else part.start(), 0
+            if part["sign"] != ",":
+                length += len(_as_python_reads(name)) if name else 1
+            position = part.end()
+            after_name = name is not None
+    return "".join([*pieces, text[copied:]])
+
+
+def _as_python_reads(name: str) -> str:
+    """Python replaces some characters in names by plainer ones, which can be many more."""
+    return name if name.isascii() or len(name) > MAX_NAME else unicodedata.normalize("NFKC", name)
 
 
 def _count_parts(tree: ast.Module) -> int:
-    """How many parts the tree has. A tree with too many, or with an enormous name, is refused."""
+    """How many parts the tree has, but no more than one above the limit. An enormous name is refused."""
     count = 0
     waiting: list[ast.AST] = [tree]
-    while waiting:
+    while waiting and count <= MAX_PARTS:
         node = waiting.pop()
         count += 1
-        if count > MAX_PARTS:
-            raise CannotRead("its code is too complex")
-        for _, value in ast.iter_fields(node):
+        for field_name, value in ast.iter_fields(node):
             if isinstance(value, ast.AST):
                 waiting.append(value)
-            elif isinstance(value, list):
+                continue
+            if isinstance(value, list):
                 waiting.extend(item for item in value if isinstance(item, ast.AST))
-                if any(isinstance(item, str) and len(item) > MAX_NAME for item in value):
+            if field_name in _NAME_FIELDS:
+                names = value if isinstance(value, list) else [value]
+                if any(
+                    isinstance(name, str) and (len(name) > MAX_NAME or _TOO_LONG in name) for name in names
+                ):
                     raise CannotRead("it has a name that is too long")
-            elif isinstance(value, str) and len(value) > MAX_NAME and not isinstance(node, ast.Constant):
-                raise CannotRead("it has a name that is too long")
     return count
 
 
-_Added = TypeVar("_Added", bound=ast.AST)
-_ADDED = "<added>"  # a name no project can use
+@dataclass(frozen=True, slots=True)
+class _Position:
+    """What surrounds a piece of code, for `_check_positions`."""
+
+    function: str = ""  # "sync", "async", "lambda" or "comprehension"; empty in a file's or class's own code
+    in_loop: bool = False
+    functions_around: int = 0
 
 
-def _check_it_compiles(tree: ast.Module) -> None:
-    """Find the mistakes that only show when Python compiles code, such as a `return` outside a function.
+def _check_positions(tree: ast.Module) -> None:
+    """Find the common mistakes that Python only reports when it compiles code.
 
-    Compiling runs nothing, but a small file can be built to make it take minutes or fill the memory. So the
-    tree is changed first, in ways that change what the code means but not whether it is valid:
-
-    - Python copies a `finally` block to every way out of its `try`: the block is moved next to the `try`.
-    - It works out sums of constants, however big: those operators are replaced.
-    - It compares all functions that look alike with each other: each gets a number that makes it different.
-
-    The tree must not be used afterwards.
+    The code isn't compiled here, because a small file can make that take gigabytes. A few rarer mistakes are
+    not found.
     """
-    # The innermost first, so that no `finally` is missed.
-    for number, node in enumerate(reversed(list(ast.walk(tree)))):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult | ast.Pow | ast.LShift | ast.Mod):
-            node.op = ast.BitAnd()
-        for _, body in ast.iter_fields(node):
-            if isinstance(body, list) and any(isinstance(item, ast.Try | ast.TryStar) for item in body):
-                body[:] = _without_finally(body)
-        if isinstance(node, _Function | ast.ClassDef):
-            call = ast.Call(ast.Name(_ADDED, ast.Load()), [ast.Constant(number)], [])
-            node.body.insert(0, _at(node, ast.Expr(call)))
+    waiting: list[tuple[ast.AST, _Position]] = [(tree, _Position())]
+    while waiting:
+        node, position = waiting.pop()
+        _check_position(node, position)
+        function, around = position.function, position.functions_around
+        outer: list[ast.AST] = []
+        inner: list[ast.AST] = []
+        inside = position
+        if isinstance(node, _Function):
+            outer = [*node.decorator_list, node.args]
+            inner = list(node.body)
+            inside = _Position(
+                "async" if isinstance(node, ast.AsyncFunctionDef) else "sync", False, around + 1
+            )
         elif isinstance(node, ast.Lambda):
-            node.body = _at(node.body, ast.Tuple([node.body, ast.Constant(number)], ast.Load()))
-        elif isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp):
-            node.elt = _at(node.elt, ast.Tuple([node.elt, ast.Constant(number)], ast.Load()))
-        elif isinstance(node, ast.DictComp):
-            node.key = _at(node.key, ast.Tuple([node.key, ast.Constant(number)], ast.Load()))
-    compile(tree, "<project>", "exec", dont_inherit=True)
-
-
-def _at(old: ast.AST, new: _Added) -> _Added:
-    """Give an added part, and what it is made of, the position of an existing one."""
-    children: list[ast.AST] = list(ast.iter_child_nodes(new))
-    parts: list[ast.AST] = [new, *children]
-    parts += [below for child in children for below in ast.iter_child_nodes(child)]
-    for part in parts:
-        if "lineno" in part._attributes and not hasattr(part, "lineno"):
-            ast.copy_location(part, old)
-    return new
-
-
-def _without_finally(body: list[ast.stmt]) -> Iterator[ast.stmt]:
-    for statement in body:
-        if isinstance(statement, ast.Try | ast.TryStar) and statement.finalbody:
-            moved = ast.If(ast.Name(_ADDED, ast.Load()), statement.finalbody, [])
-            statement.finalbody = []
-            if not statement.handlers:
-                statement.handlers = [_at(statement, ast.ExceptHandler(None, None, [ast.Pass()]))]
-            yield statement
-            yield _at(statement, moved)
+            outer, inner = [node.args], [node.body]
+            inside = _Position("lambda", False, around + 1)
+        elif isinstance(node, ast.ClassDef):
+            outer, inner = [*node.decorator_list, *node.bases, *node.keywords], list(node.body)
+            inside = _Position("", False, around)
+        elif isinstance(node, ast.While | ast.For | ast.AsyncFor):
+            inner = list(node.body)
+            outer = [node.test] if isinstance(node, ast.While) else [node.target, node.iter]
+            outer += node.orelse
+            inside = _Position(function, True, around)
+        elif isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+            first = node.generators[0].iter  # this one part belongs to the code around it
+            outer = [first]
+            inner = [child for child in ast.iter_child_nodes(node) if child is not node.generators[0]]
+            inner += [child for child in ast.iter_child_nodes(node.generators[0]) if child is not first]
+            inside = _Position("comprehension", False, around)
         else:
-            yield statement
+            outer = list(ast.iter_child_nodes(node))
+        waiting += [(child, position) for child in outer]
+        waiting += [(child, inside) for child in inner]
 
 
-def _parse_file(path: str, text: str) -> _Parsed:
-    """Parse one file and collect its facts, or say why it can't be read."""
-    _check_size(text)
+def _check_position(node: ast.AST, position: _Position) -> None:
+    function = position.function
+    is_wrong = False
+    if isinstance(node, ast.Return):
+        is_wrong = function not in {"sync", "async"}
+    elif isinstance(node, ast.Yield | ast.YieldFrom):
+        is_wrong = function in {"", "comprehension"} or (
+            function == "async" and isinstance(node, ast.YieldFrom)
+        )
+    elif isinstance(node, ast.Await | ast.AsyncFor | ast.AsyncWith):
+        is_wrong = function not in {"async", "comprehension"}
+    elif isinstance(node, ast.Break | ast.Continue):
+        is_wrong = not position.in_loop
+    elif isinstance(node, ast.Nonlocal):
+        # In a function, the name has to belong to another function around it.
+        is_wrong = position.functions_around < (2 if function else 1)
+    elif isinstance(node, ast.arguments):
+        names = [argument.arg for argument in (*node.posonlyargs, *node.args, *node.kwonlyargs)]
+        names += [extra.arg for extra in (node.vararg, node.kwarg) if extra]
+        is_wrong = len(names) != len(set(names))
+    if is_wrong:
+        raise SyntaxError
+
+
+def _parse_file(path: str, text: str, spend: Callable[[int], None]) -> _Parsed:
+    """Parse one file and collect its facts, or say why it can't be read.
+
+    `spend` is told how many parts the file has as soon as that is known, so that a file that can't be read
+    counts too.
+    """
+    # Counted first, because the parser itself needs a lot of memory for a file with very many parts.
+    words = _count_words(text)
+    spend(words)
+    if words > MAX_PARTS:
+        raise CannotRead("its code is too complex")
+    text = _shorten_imported_names(text)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a warning would print a line of the project's code
             tree = ast.parse(text)
-            parsed = _FileReader(path, tree, _count_parts(tree)).parsed
-            _check_it_compiles(tree)
-        return parsed
+        parts = _count_parts(tree)
+        spend(max(0, parts - words))
+        if parts > MAX_PARTS:
+            raise CannotRead("its code is too complex")
+        _check_positions(tree)
+        return _FileReader(path, tree).parsed
     except (SyntaxError, ValueError) as error:
         raise CannotRead("it isn't valid Python (for this version of Python)") from error
     except (RecursionError, MemoryError) as error:
@@ -624,6 +756,7 @@ class _Linker:
         self.project = project
         self.parsed = parsed
         self.contacts: dict[Contact, None] = {}  # in order, each once
+        self.steps_left = MAX_START_STEPS
         # Unreadable files still count: an import of one is not an outside package.
         self.paths = set(project.listing.files)
         self.folders = {""}
@@ -715,7 +848,8 @@ class _Linker:
                 return str(meaning)
             path, rest = found
             parsed = self.parsed.get(path)
-            if parsed is None or (rest and rest[0] not in parsed.exports):
+            is_missing = len(rest) > len(meaning.rest)  # a part that has to be a file isn't one
+            if parsed is None or is_missing or (rest and rest[0] not in parsed.exports):
                 raise _Unclear
             if not rest:
                 return Place(path)
@@ -734,17 +868,25 @@ class _Linker:
             self.link_imports(path, parsed)
             for reason, line in parsed.unsure:
                 self.unsure(reason, path, line)
-            for owner, meaning, line in parsed.calls:
-                self.link_call(owner, meaning, line)
-            for owner, line in parsed.uses:
-                self.contacts[Contact(ENVIRONMENT, "os.environ", owner, line)] = None
+            for owner, meaning, line, argument in parsed.calls:
+                self.link_call(owner, meaning, line, argument)
+            for owner, reference, line in parsed.uses:
+                try:
+                    used = self.target(reference, path)
+                except _Unclear:
+                    self.unsure(MAYBE_CONTACT, path, line)
+                else:
+                    if isinstance(used, str):
+                        self.link_environment(owner, used, line)
+            if parsed.only_imports:
+                self.link_passed_on(path, parsed)
         self.project.contacts = list(self.contacts)
 
     def unsure(self, reason: str, path: str, line: int) -> None:
         self.project.unsure.setdefault(reason, []).append((path, line))
 
     def link_imports(self, path: str, parsed: _Parsed) -> None:
-        for reference, sometimes in parsed.imports:
+        for reference, sometimes in parsed.imports.items():
             if reference.base is not None or reference.module[0] in sys.stdlib_module_names:
                 continue
             try:
@@ -756,7 +898,21 @@ class _Linker:
             users = packages.setdefault(reference.module[0], {})
             users[path] = users.get(path, True) and sometimes
 
-    def link_call(self, caller: Place, meaning: Reference | Local, line: int) -> None:
+    def link_passed_on(self, path: str, parsed: _Parsed) -> None:
+        """The names a file takes from other files only to offer them itself."""
+        for name, meaning in sorted(parsed.exports.items(), key=lambda item: item[0]):
+            with contextlib.suppress(_Unclear):
+                target = self.target(meaning, path) if isinstance(meaning, Reference) else None
+                if isinstance(target, Place) and target.name and target.path != path:
+                    parsed.facts.passed_on.append((name, target))
+
+    def link_environment(self, place: Place, name: str, line: int) -> bool:
+        what = ".".join(name.split(".", 2)[:2])
+        if what in _ENVIRONMENTS:
+            self.contacts[Contact(ENVIRONMENT, what, place, line)] = None
+        return what in _ENVIRONMENTS
+
+    def link_call(self, caller: Place, meaning: Reference | Local, line: int, argument: str) -> None:
         try:
             called = self.target(meaning, caller.path)
         except _Several:
@@ -767,18 +923,18 @@ class _Linker:
             self.unsure(THROUGH_OBJECT if is_object else UNKNOWN_NAME, caller.path, line)
         else:
             if isinstance(called, str):
-                self.link_outside_call(caller, called, line)
+                self.link_outside_call(caller, called, line, argument)
             elif called.name:
                 self.project.calls.setdefault((caller, called), line)
 
-    def link_outside_call(self, caller: Place, name: str, line: int) -> None:
-        if name in CONTACTS:
+    def link_outside_call(self, caller: Place, name: str, line: int, argument: str) -> None:
+        if self.link_environment(caller, name, line) or name in HARMLESS:
+            return
+        if name in CONTACTS and argument in NEEDED_TARGETS.get(name, (argument,)):
             self.contacts[Contact(CONTACTS[name], name.removeprefix("builtins."), caller, line)] = None
         elif name in _CHOSEN:
             self.unsure(CHOSEN_AT_RUN_TIME, caller.path, line)
-        elif name in _LOADED:
-            self.unsure(LOADED_AT_RUN_TIME, caller.path, line)
-        elif name.rpartition(".")[0] in CONTACT_MODULES:
+        elif name in CONTACTS or name.rpartition(".")[0] in CONTACT_MODULES:
             self.unsure(MAYBE_CONTACT, caller.path, line)
 
     # --- Where the program starts ---
@@ -786,10 +942,11 @@ class _Linker:
     def find_starts(self, scripts: dict[str, str]) -> None:
         for command, target in scripts.items():
             module, _, function = target.partition(":")
-            parts = tuple(f"{module}.{function}".strip(". ").replace(" ", "").split("."))
+            parts = tuple(part.strip() for part in module.split("."))
+            names = tuple(part.strip() for part in function.split(".")) if function.strip() else ()
             place: Place | str | None = None
             with contextlib.suppress(_Unclear):
-                place = self.target(Reference(parts[:1], parts[1:]), "")
+                place = self.target(Reference(parts, names), "") if names else None
             if isinstance(place, Place):
                 self.project.starts.append(Start(place, INSTALLED, command))
             else:
@@ -802,8 +959,11 @@ class _Linker:
 
     def start_command(self, path: str) -> tuple[str, str]:
         """The command that surely starts a file and the folder to type it in, or two empty texts."""
-        is_main_file = path.rpartition("/")[2] == "__main__.py"
-        if not is_main_file and re.fullmatch(r"\w[\w./-]*", path, re.ASCII) and self.runs_alone(path):
+        file_folder, _, name = path.rpartition("/")
+        is_main_file = name == "__main__.py"
+        if not _PLAIN_PATH.fullmatch(path):
+            return "", ""
+        if not is_main_file and self.finds_everything(path, file_folder, is_module=False):
             return f"python {path}", ""
         folder = self.top_folder(path)
         steps = PurePosixPath(path).relative_to(folder).with_suffix("").parts
@@ -811,39 +971,74 @@ class _Linker:
             return "", ""
         if is_main_file:
             steps = steps[:-1]
-        packages = ["/".join((folder, *steps[:n])).lstrip("/") for n in range(1, len(steps) + is_main_file)]
         certain = (
-            all(step.isidentifier() and step.isascii() and not keyword.iskeyword(step) for step in steps)
+            all(step.isidentifier() and not keyword.iskeyword(step) for step in steps)
             and steps[0] not in sys.stdlib_module_names
-            and all(f"{package}/__init__.py" in self.parsed for package in packages)
+            and self.finds_everything(path, folder, is_module=True)
         )
         return (f"python -m {'.'.join(steps)}", folder) if certain else ("", "")
 
-    def runs_alone(self, path: str) -> bool:
-        """Whether every project file this one imports is found when Python is given just this file."""
-        folder = path.rpartition("/")[0]
-        for reference, _ in self.parsed[path].imports:
-            if reference.base is not None:
+    def finds_everything(self, start: str, folder: str, is_module: bool) -> bool:
+        """Whether Python surely finds every project file that is needed when it looks in `folder` first.
+
+        That covers the files `start` imports, the files those import, and so on. With `is_module`, `start`
+        is run as part of its package; otherwise it is on its own and can't use relative imports.
+        """
+        if not is_module and any(reference.base is not None for reference in self.parsed[start].imports):
+            return False
+        waiting = [start, *(self.packages_above(start, folder) if is_module else ())]
+        seen = set(waiting)
+        while waiting:
+            parsed = self.parsed.get(waiting.pop())
+            if parsed is None or parsed.loads_code:
                 return False
-            try:
-                found = self.locate(reference, path)
-            except _Unclear:
-                return False
-            beside = self.walk(folder, reference)
-            if found != beside:
-                return False
-            # A file beside it that uses relative imports needs its package, which would be missing.
-            if beside and beside[0].rpartition("/")[0] == folder:
-                friend = self.parsed.get(beside[0])
-                if friend is None or any(used.base is not None for used, _ in friend.imports):
+            for reference in parsed.imports:
+                self.steps_left -= 1
+                needed = self.files_needed(reference, folder) if self.steps_left >= 0 else None
+                if needed is None:
                     return False
+                waiting += [path for path in needed if path not in seen]
+                seen.update(needed)
         return True
+
+    def packages_above(self, path: str, folder: str) -> list[str]:
+        """The `__init__.py` files that run before a file does, up to the folder Python looks in."""
+        steps = PurePosixPath(path).relative_to(folder).parts[:-1]
+        above = ["/".join((folder, *steps[: n + 1], "__init__.py")).lstrip("/") for n in range(len(steps))]
+        return [package for package in above if package in self.paths]
+
+    def files_needed(self, reference: Reference, folder: str) -> list[str] | None:
+        """The project files one import runs when Python looks in `folder` first, or None if unsure."""
+        if reference.base is not None:
+            if not reference.base.startswith(f"{folder}/" if folder else "") or reference.base == folder:
+                return None
+            found = self.walk(reference.base, reference)
+        else:
+            top = reference.module[0]
+            found = self.walk(folder, reference)
+            if found is None and (top in sys.stdlib_module_names or top not in self.top_names):
+                return []
+            if top in sys.stdlib_module_names:
+                return None  # a file with the name of one of Python's own: which one wins isn't certain
+        if found is None:
+            return None
+        path, rest = found
+        parsed = self.parsed.get(path)
+        if parsed is None or len(rest) > len(reference.rest):
+            return None
+        if rest and rest[0] != "*" and rest[0] not in parsed.exports:
+            return None
+        return [path, *self.packages_above(path, folder)]
 
 
 def _declared_commands(root: Path) -> dict[str, str]:
     """The commands pyproject.toml says the project installs."""
     try:
-        data = tomllib.loads(read_bytes(root, "pyproject.toml").decode("utf-8"))
+        text = read_bytes(root, "pyproject.toml").decode("utf-8")
+        # A key is on one line. One with very many parts takes the TOML reader of older Pythons very long.
+        if any(line.count(".") > MAX_KEY_PARTS for line in text.split("\n")):
+            raise CannotRead("a line in it is too complex")
+        data = tomllib.loads(text)
     except (ValueError, RecursionError, MemoryError) as error:  # TOML and text errors are ValueErrors
         raise CannotRead("it isn't valid TOML, the format this file should have") from error
     commands: dict[str, str] = {}
@@ -863,7 +1058,15 @@ def read_project(folder: Path) -> Project:
     parsed: dict[str, _Parsed] = {}
     bytes_left = MAX_TOTAL_BYTES
     parts_left = MAX_TOTAL_PARTS
+
+    def spend(parts: int) -> None:
+        nonlocal parts_left
+        parts_left -= parts
+
     for path in listing.files:
+        if parts_left <= 0:
+            project.limits.append(f"I stopped after {MAX_TOTAL_PARTS:,} parts of code.")
+            break
         try:
             data = read_bytes(listing.root, path)
             bytes_left -= len(data)
@@ -873,16 +1076,10 @@ def read_project(folder: Path) -> Project:
             text = decode_python(data)
             # Looked for first, so a file that isn't valid Python is still searched.
             project.secrets.extend((path, line) for line in secret_lines(text))
-            found = _parse_file(path, text)
+            parsed[path] = _parse_file(path, text, spend)
+            project.files[path] = parsed[path].facts
         except CannotRead as error:
             project.skipped.append(Skipped(path, str(error)))
-            continue
-        parts_left -= found.parts
-        if parts_left < 0:
-            project.limits.append(f"I stopped after {MAX_TOTAL_PARTS:,} parts of code.")
-            break
-        parsed[path] = found
-        project.files[path] = found.facts
     scripts: dict[str, str] = {}
     already_listed = any(skipped.path == "pyproject.toml" for skipped in project.skipped)
     if os.path.lexists(listing.root / "pyproject.toml") and not already_listed:

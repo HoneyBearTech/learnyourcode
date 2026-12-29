@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import MakeProject
@@ -103,6 +104,30 @@ def test_where_the_program_starts(make_project: MakeProject) -> None:
 
 
 @pytest.mark.parametrize(
+    ("target", "place"),
+    [
+        ("tinycli.cli:run", Place("tinycli/cli.py", "run")),  # not the method of the class named `cli`
+        ("tinycli:cli.run", Place("tinycli/__init__.py", "cli.run")),
+        ("tinycli.gone:run", None),
+        ("tinycli.cli.run", None),
+        ("tinycli.cli:", None),
+        ("tinycli.cli:gone", None),
+    ],
+)
+def test_an_installed_command_is_a_file_and_a_name_in_it(
+    make_project: MakeProject, target: str, place: Place | None
+) -> None:
+    files = {
+        "pyproject.toml": f'[project.scripts]\ntool = "{target}"\n',
+        "tinycli/__init__.py": "class cli:\n    def run(): ...\n",
+        "tinycli/cli.py": "def run(): ...\n",
+    }
+    project = read_project(make_project(files))
+    assert [start.place for start in project.starts] == ([place] if place else [])
+    assert project.unknown_commands == ([] if place else [("tool", target)])
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "not toml",
@@ -168,10 +193,9 @@ work()
         ("app.py:uses_inner", "app.py:uses_inner.<locals>.inner"),
         ("app.py:uses_inner.<locals>.inner", "app.py:work"),
         ("app.py:Thing.call", "app.py:work"),
-        ("app.py:Thing", "app.py:Thing.work"),
         ("app.py:", "app.py:work"),
     }
-    assert [line for _, line in project.unsure[UNKNOWN_NAME]] == [3, 6, 14, 14]
+    assert [line for _, line in project.unsure[UNKNOWN_NAME]] == [3, 6, 13, 14, 14]
 
 
 @pytest.mark.parametrize(
@@ -242,7 +266,7 @@ def test_code_chosen_at_run_time(make_project: MakeProject) -> None:
         ("from pathlib import Path\nPath('x').read_text()", FILES, "pathlib.Path.read_text"),
         ("import pathlib as p\n(p.Path.home() / 'a' / 'b').write_text('')", FILES, "pathlib.Path.write_text"),
         ("import socket\nsocket.socket()", NETWORK, "socket.socket"),
-        ("import urllib.request\nurllib.request.urlopen('x')", NETWORK, "urllib.request.urlopen"),
+        ("import urllib.request\nurllib.request.urlopen('https://x')", NETWORK, "urllib.request.urlopen"),
         ("from http import client\nclient.HTTPConnection('x')", NETWORK, "http.client.HTTPConnection"),
         ("import requests as r\nr.get('x')", NETWORK, "requests.get"),
         ("def f():\n    import httpx\n    httpx.get('x')", NETWORK, "httpx.get"),
@@ -257,6 +281,16 @@ def test_code_chosen_at_run_time(make_project: MakeProject) -> None:
         ("import os\nos.path.exists('x')", FILES, "os.path.exists"),
         ("from os.path import getsize\ngetsize('x')", FILES, "os.path.getsize"),
         ("import os\nos.stat('x')", FILES, "os.stat"),
+        ("import os\nos.chdir('x')", FILES, "os.chdir"),
+        ("import os\nos.getcwd()", FILES, "os.getcwd"),
+        ("import os\nos.fstat(3)", FILES, "os.fstat"),
+        ("import os\nos.environb['x']", ENVIRONMENT, "os.environb"),
+        ("import zipfile\nzipfile.ZipFile('x.zip')", FILES, "zipfile.ZipFile"),
+        ("import zipfile\nzipfile.ZipFile(file='x.zip')", FILES, "zipfile.ZipFile"),
+        ("import gzip, os\ngzip.open(os.path.join(a, b))", FILES, "gzip.open"),
+        ("import gzip\nfrom pathlib import Path\ngzip.open(Path('x') / 'y')", FILES, "gzip.open"),
+        ("import sqlite3\nsqlite3.connect(f'x-{a}.db')", DATABASE, "sqlite3.connect"),
+        ("import sqlalchemy\nsqlalchemy.create_engine('sqlite:///x')", DATABASE, "sqlalchemy.create_engine"),
         ("import os\nos.listdir('x')", FILES, "os.listdir"),
         ("import os\nos.scandir('x')", FILES, "os.scandir"),
         ("from pathlib import Path\nPath('x').exists()", FILES, "pathlib.Path.exists"),
@@ -277,6 +311,7 @@ def test_contact_with_the_outside_world(make_project: MakeProject, code: str, ki
         "from urllib.parse import quote\nquote('x')",
         "import os\nos.path.join('a')",
         "def open(x): ...\nopen('x')",
+        "import os\nos.fspath(x)",
         "from pathlib import Path\nPath('x').with_suffix('')",
     ],
 )
@@ -293,12 +328,94 @@ def test_harmless_code_is_not_called_contact(make_project: MakeProject, code: st
         "import sqlite3\nsqlite3.complete_statement('x')",
         "from subprocess import list2cmdline\nlist2cmdline([])",
         "import requests\nrequests.new_thing()",
+        "import os\nos.new_thing()",
+        "import os\nos.path.new_thing()",
+        "import tempfile\ntempfile.SpooledTemporaryFile()",
+        "import zipfile, io\nzipfile.ZipFile(io.BytesIO())",
+        "import zipfile\nzipfile.ZipFile(*x)",
+        "import gzip, io\ngzip.GzipFile(fileobj=io.BytesIO())",
+        "import gzip\ngzip.GzipFile('name', fileobj=x)",
+        "import tarfile\ntarfile.open('name', 'r', x)",
+        "import urllib.request\nurllib.request.urlopen('data:,hello')",
+        "import urllib.request\nurllib.request.urlopen('file:///x')",
+        "import urllib.request\nurllib.request.urlopen(x)",
+        "import sqlite3\nsqlite3.connect(':memory:')",
+        "import sqlite3\nsqlite3.connect('')",
+        "import sqlalchemy\nsqlalchemy.create_engine('sqlite:///:memory:')",
+        "import sqlalchemy\nsqlalchemy.create_engine('sqlite://')",
     ],
 )
 def test_other_functions_of_those_modules_are_unsure(make_project: MakeProject, code: str) -> None:
     project = read_project(make_project({"app.py": code + "\n"}))
     assert project.contacts == []
     assert project.unsure == {MAYBE_CONTACT: [("app.py", 2)]}
+
+
+def test_a_projects_own_environ_is_not_python_s(make_project: MakeProject) -> None:
+    own = {"pkg/__init__.py": "", "pkg/os.py": "environ = {}\n"}
+    use = "environ['x']\nenviron.get('x')\n"
+    project = read_project(make_project({**own, "pkg/app.py": "from .os import environ\n" + use}))
+    assert project.contacts == []
+    project = read_project(make_project({"pkg/lost.py": "from .gone.os import environ\n" + use}))
+    assert project.contacts == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def work(): ...\nclass C:\n    value = work()\n    def work(self): ...",
+        "def f():\n    def work(): ...\n    def g():\n        nonlocal work\n        work = 1\n    work()",
+        "def work(): ...\ndef f():\n    global work\n    work = print\nwork()",
+        "def work(): ...\nwork = print\nwork()",
+    ],
+)
+def test_a_name_that_changes_is_not_guessed(make_project: MakeProject, code: str) -> None:
+    project = read_project(make_project({"app.py": code + "\n"}))
+    assert not [called for _, called in call_names(project) if called.endswith("work")]
+    assert UNKNOWN_NAME in project.unsure
+
+
+@pytest.mark.parametrize("future", ["from __future__ import annotations\n", ""])
+def test_annotations_are_not_running_code(make_project: MakeProject, future: str) -> None:
+    code = (
+        "import os\ndef work(): ...\nx: work() = 1\ny: os.environ['a']\n"
+        "def f(a: work(), *b: open('x')) -> work(): ...\nclass C:\n    z: open('x')\n"
+    )
+    project = read_project(make_project({"app.py": future + code}))
+    assert project.files and project.calls == {} and project.contacts == []
+
+
+def test_default_values_are_running_code(make_project: MakeProject) -> None:
+    code = "def work(): ...\ndef f(a=work(), *, b, c=work()): ...\nx: int = work()\n"
+    project = read_project(make_project({"app.py": code}))
+    assert call_names(project) == {("app.py:", "app.py:work")}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="this way of writing types is new in 3.12")
+def test_names_of_types_hide_other_names(make_project: MakeProject) -> None:
+    code = "def work(): ...\ntype X = work()\ndef f[work: open('x')](): work()\n"
+    project = read_project(make_project({"app.py": code}))
+    assert project.calls == {} and project.contacts == []
+
+
+@pytest.mark.parametrize(
+    ("code", "loads"),
+    [
+        ("import importlib\nload = importlib.import_module\nload('requests')", True),
+        ("from importlib import import_module", True),
+        ("import importlib as i\nf(i)", True),
+        ("import importlib.util", True),
+        ("x = __import__", True),
+        ("x = [exec]", True),
+        ("from builtins import eval as e", True),
+        ("import importlib.metadata\nimportlib.metadata.version('x')", False),
+        ("from importlib import resources", False),
+        ("import json", False),
+    ],
+)
+def test_any_way_to_load_code_is_noted(make_project: MakeProject, code: str, loads: bool) -> None:
+    project = read_project(make_project({"app.py": code + "\n"}))
+    assert (LOADED_AT_RUN_TIME in project.unsure) == loads
 
 
 def test_outside_packages(make_project: MakeProject) -> None:
@@ -411,6 +528,30 @@ def test_overload_descriptions_are_not_definitions(make_project: MakeProject) ->
         ({"run.py": "import helper\nMAIN", "helper.py": "from . import x"}, "run.py", "", ""),
         ({"run.py": "import helper\nMAIN", "helper.py": "def ("}, "run.py", "", ""),
         ({"run.py": "from . import x\nMAIN"}, "run.py", "", ""),
+        # The same goes for what those files import in turn.
+        ({"run.py": "import a\nMAIN", "a.py": "import b", "b.py": "from . import c"}, "run.py", "", ""),
+        ({"run.py": "import a.b\nMAIN", "a/b.py": "from .. import c", "c.py": ""}, "run.py", "", ""),
+        (
+            {"run.py": "import a.b\nMAIN", "a/__init__.py": "", "a/b.py": "from . import c", "a/c.py": ""},
+            "run.py",
+            "python run.py",
+            "",
+        ),
+        ({"run.py": "from a import gone\nMAIN", "a.py": ""}, "run.py", "", ""),
+        (
+            {"run.py": "import a\nMAIN", "a.py": "import importlib\nimportlib.import_module(x)"},
+            "run.py",
+            "",
+            "",
+        ),
+        ({"run.py": "import json\nMAIN", "json.py": ""}, "run.py", "", ""),
+        (
+            {"pkg/__init__.py": "", "pkg/__main__.py": "import myhelper", "pkg/myhelper.py": ""},
+            "pkg/__main__.py",
+            "",
+            "",
+        ),
+        ({"pkg/__init__.py": "import x", "pkg/__main__.py": "", "pkg/x.py": ""}, "pkg/__main__.py", "", ""),
         ({"odd name.py": "MAIN"}, "odd name.py", "", ""),
         ({"tools/run.py": "import helper\nMAIN", "helper.py": ""}, "tools/run.py", "", ""),
         ({"tools/run.py": "import far\nMAIN", "lib/far.py": ""}, "tools/run.py", "", ""),
@@ -466,8 +607,24 @@ def f(): import five
         "break",
         "def f(a, a): ...",
         "def f():\n    try: ...\n    finally:\n        try: ...\n        finally: break",
-        "def f():\n    yield\n    async def g():\n        yield 1\n        return 1",
-        "x: int = 1\ndef f():\n    x = 1\n    global x",
+        "class C:\n    return 1",
+        "def f():\n    class C:\n        yield",
+        "yield 1",
+        "x = [(yield) for a in b]",
+        "async def f(): yield from x",
+        "await x",
+        "def f(): await x",
+        "async def f(): lambda: await x",
+        "def f():\n    async with x: ...",
+        "def f():\n    async for x in y: ...",
+        "continue",
+        "for x in y: ...\nelse: break",
+        "while x:\n    def f(): break",
+        "while x:\n    class C: continue",
+        "lambda a, *a: 1",
+        "nonlocal x",
+        "def f(): nonlocal x",
+        "class C: nonlocal x",
     ],
 )
 def test_code_that_does_not_compile_is_not_read(make_project: MakeProject, code: str) -> None:
@@ -477,7 +634,7 @@ def test_code_that_does_not_compile_is_not_read(make_project: MakeProject, code:
     ]
 
 
-def test_valid_code_survives_the_compile_check(make_project: MakeProject) -> None:
+def test_valid_code_is_not_refused(make_project: MakeProject) -> None:
     code = """
 from __future__ import annotations
 def f():
@@ -485,23 +642,27 @@ def f():
         try:
             return 2 ** 3 * "a" % 4
         except A: ...
-        else: ...
+        else: continue
         finally:
-            try: ...
-            finally: x()
+            with a, b: break
+    else:
+        while x:
+            if x: break
     try: ...
     except* B: ...
-    finally: ...
     match z:
         case 1 + 2j: ...
-        case {"a": 1, **rest}: ...
+        case {"a": 1, **rest}: return
+    lambda: (yield)
+    yield from [x for x in (yield)]
+    def g(x=(yield)): nonlocal z
+    class C: nonlocal z
+async def h():
+    async for x in y: continue
+    async with x: await y
+    yield [await x async for x in y]
 """
     assert list(read_project(make_project({"app.py": code})).files) == ["app.py"]
-
-
-def nested_finally(depth: int) -> str:
-    levels = (" " * n + "try:\n" + " " * (n + 1) + "a\n" + " " * n + "finally:\n" for n in range(depth))
-    return "".join(levels) + " " * depth + "a\n"
 
 
 HOSTILE = {
@@ -515,14 +676,21 @@ HOSTILE = {
     "deep long names": "".join(" " * n + f"def {'f' * 240}{n}():\n" for n in range(97))
     + (" " * 97 + "def g():0\n") * 7_000,
     "many parts": "a\n" * 499_000,
-    # Python's own compiler has trouble with these.
+    # Compiling these took gigabytes or minutes, which is why nothing is compiled.
     "functions that look alike": "lambda:0\n" * 45_000,
-    "nested finally": nested_finally(18),
-    "finally with many exits": "def f():\n try:\n"
-    + "  if a: return\n" * 2_000
-    + " finally:\n"
-    + "  a()\n" * 2_000,
-    "constant sums": "".join(f"x='{n:03}'*1365\n" for n in range(15_000)),
+    "names in a match": f"match x:\n case [{','.join(f'a{n}' for n in range(8_000))}]: ...\n",
+    "constant sums": "x=" + "+".join(["'" + "a" * 100 + "'"] * 9_000),
+    # The parser copies the first half of an imported name again for every part.
+    "dots and spaces": "import a" + " . a" * 99_000,
+    "dots and form feeds": "import a" + ".\fa" * 99_000,
+    "dots and new lines": "import a" + ".\\\na" * 65_000,
+    "dots and combining marks": "import a" + ".a\u0301" * 66_000,
+    "dots after a string": '"""\n# """;import a' + ".\fa" * 90_000,
+    "characters that grow": ("import a" + ".\ufdfa" * 13 + "\n") * 7_000,
+    "long names in a row": "import x" + (",a" + ".\fa" * 45_000) * 2,
+    "names before a long one": "import a as " + "b," * 50_000 + "a" + ".a" * 40_000,
+    "import in every word": "import " * 140_000,
+    "loops": "while 1:\n" + " a\n" * 60_000,
 }
 
 
@@ -540,7 +708,13 @@ print(used.ru_utime + used.ru_stime, used.ru_maxrss * (1 if sys.platform == "dar
 def test_a_crafted_file_needs_little_time_and_memory(make_project: MakeProject, name: str) -> None:
     """Measured in a process of its own, so that nothing else counts and the peak is the real one."""
     pytest.importorskip("resource", reason="this system can't measure a process this way")
-    root = make_project({"app.py": HOSTILE[name]})
+    seconds, peak = measure(make_project({"app.py": HOSTILE[name]}))
+    assert seconds < 20  # normally under 8; the rest is room for a slow, busy machine
+    assert peak < 500_000_000
+
+
+def measure(root: Path) -> tuple[float, float]:
+    """The seconds and bytes needed to read a project, in a process of its own."""
     environment = {key: value for key, value in os.environ.items() if not key.startswith("COV")}
     done = subprocess.run(  # noqa: S603 - our own code, on a folder this test made
         [sys.executable, "-c", MEASURE, str(root)],
@@ -550,8 +724,19 @@ def test_a_crafted_file_needs_little_time_and_memory(make_project: MakeProject, 
         env=environment,
     )
     seconds, peak = map(float, done.stdout.split())
-    assert seconds < 20  # normally under 8; the rest is room for a slow, busy machine
-    assert peak < 500_000_000
+    return seconds, peak
+
+
+def test_many_imports_of_large_files_need_little_time(make_project: MakeProject) -> None:
+    pytest.importorskip("resource", reason="this system can't measure a process this way")
+    main = "import " + ",".join(["friend"] * 10_000) + "\nif __name__ == '__main__': ...\n"
+    distinct = (
+        "".join(f"from friend import x{n}\n" for n in range(20_000)) + "if __name__ == '__main__': ...\n"
+    )
+    files = {f"app{n}.py": main for n in range(4)} | {f"more{n}.py": distinct for n in range(4)}
+    files["friend.py"] = "import " + ",".join(f"x{n}" for n in range(50_000))
+    seconds, _ = measure(make_project(files))
+    assert seconds < 30  # four such files once took two minutes; normally under 10
 
 
 def test_code_that_is_too_complex_is_listed(
@@ -573,8 +758,6 @@ def test_names_that_are_too_long_are_listed(make_project: MakeProject) -> None:
     project = read_project(root)
     assert list(project.files) == ["ok.py"]
     assert {skipped.reason for skipped in project.skipped} == {"it has a name that is too long"}
-    chain = read_project(make_project({"ok.py": "x" + ".a" * 300}))
-    assert "its code is too complex" in {skipped.reason for skipped in chain.skipped}
 
 
 def test_the_total_number_of_parts_is_limited(
@@ -582,8 +765,54 @@ def test_the_total_number_of_parts_is_limited(
 ) -> None:
     monkeypatch.setattr(python_reader, "MAX_TOTAL_PARTS", 10)
     project = read_project(make_project({"a.py": "a\n", "b.py": "a\n" * 3}))
-    assert list(project.files) == ["a.py"]
-    assert project.limits == ["I stopped after 10 parts of code."]
+    assert list(project.files) == ["a.py", "b.py"]
+    assert project.limits == []
+    # Files that can't be read count too, whether that shows before or after they are parsed.
+    for text in ("a )\n" * 5, "return\n" * 5):
+        project = read_project(make_project({"a.py": text, "b.py": "a\n"}))
+        assert project.files == {}
+        assert project.limits == ["I stopped after 10 parts of code."]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "# " + "abc." * 260,
+        "x = 1  # from " + "abc." * 260,
+        "x = '" + "1." * 260 + "'",
+        "x = 'import " + "abc." * 260 + "'",
+        '"""\nimport ' + "abc." * 260 + '\n"""',
+        "x" + ".a" * 200 + ".b" * 100,
+        "import " + ", ".join(f"a{n}.b as c{n}" for n in range(200)),
+        "from a import (" + ", ".join(f"b{n}" for n in range(200)) + ")",
+        pytest.param(
+            "x = t'{" + " + ".join(f"abc{n}" for n in range(90)) + "}'",
+            marks=pytest.mark.skipif(sys.version_info < (3, 14), reason="template strings are new in 3.14"),
+        ),
+    ],
+)
+def test_long_text_is_not_mistaken_for_a_long_name(make_project: MakeProject, code: str) -> None:
+    project = read_project(make_project({"app.py": code + "\n"}))
+    assert project.skipped == []
+
+
+@pytest.mark.parametrize("between", [".", " . ", ".\t", "\f.\f", ".\\\n", "\u0301."])
+@pytest.mark.parametrize(
+    "start", ["import x, ", "from ", '"""\n# """; import ', "import x as y, ", f"import {'a.' * 200}a, "]
+)
+def test_a_long_imported_name_is_found_before_parsing(
+    make_project: MakeProject, start: str, between: str
+) -> None:
+    end = " import x" if start == "from " else ""
+    code = start + between.join("a" * 200) + end + "\n"
+    project = read_project(make_project({"app.py": code}))
+    assert [skipped.reason for skipped in project.skipped] == ["it has a name that is too long"]
+    assert len(python_reader._shorten_imported_names(code)) < 100
+
+
+def test_a_settings_line_that_is_too_complex_is_listed(make_project: MakeProject) -> None:
+    project = read_project(make_project({"pyproject.toml": "a" + ".a" * 1_001 + " = 1\n", "app.py": ""}))
+    assert [skipped.reason for skipped in project.skipped] == ["a line in it is too complex"]
 
 
 def test_a_settings_file_that_leads_outside_is_listed_once(make_project: MakeProject) -> None:

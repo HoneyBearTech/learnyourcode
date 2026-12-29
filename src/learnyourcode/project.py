@@ -85,6 +85,8 @@ class FileFacts:
     summary: str = ""
     is_test: bool = False
     definitions: dict[tuple[str, int], Definition] = field(default_factory=dict)
+    # For a file that only offers what other files define: each name, and what it stands for.
+    passed_on: list[tuple[str, Place]] = field(default_factory=list)
 
 
 @dataclass(slots=True)

@@ -3,6 +3,7 @@
 Every piece of text that comes from the project goes through `show` before it is printed.
 """
 
+import re
 import textwrap
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -76,13 +77,17 @@ _UNSURE = {
     UNKNOWN_NAME: "code is run by a name that I couldn't trace to one definition",
     SEVERAL_DEFINITIONS: "I couldn't tell which of the definitions runs",
     CHOSEN_AT_RUN_TIME: "the program looks something up by a name it works out while it is running",
-    LOADED_AT_RUN_TIME: "the program loads code by name, or runs text as code, while it is running",
+    LOADED_AT_RUN_TIME: "this can load code by name, or run text as code, while the program is running",
     STAR_IMPORT: "`import *` brings in names without listing them",
     DECORATED: "other code may run it at a moment I can't see, for example when a web page is opened",
     MAYBE_FILES: "this looks like using a file, but I can't be sure",
-    MAYBE_CONTACT: "this uses part of a package made for contact with files, the network, a database or "
-    "other programs, but I don't know whether this part makes contact",
+    MAYBE_CONTACT: "this uses code that can reach files, the network, a database or other programs, but I "
+    "can't be sure that it does so here",
 }
+
+
+# A command name that is safe to suggest: it can't hold options, spaces or signs a terminal acts on.
+_PLAIN_COMMAND = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 
 @dataclass
@@ -215,7 +220,13 @@ class _Tour:
         for start in starts[:MAX_LISTED]:
             path = show(start.place.path)
             at = f", at line {start.line}" if start.line else ""
-            if start.how == INSTALLED:
+            if start.how == INSTALLED and not _PLAIN_COMMAND.fullmatch(start.command):
+                text = (
+                    f"The project lists a command with an unusual name, `{show(start.command)}`. Don't "
+                    f"type it without checking it first. It is meant to start {self.name(start.place)}"
+                    + (f" in {path}." if start.place.name else ".")
+                )
+            elif start.how == INSTALLED:
                 text = (
                     f"Typing `{show(start.command)}` in a {self.word('terminal')}, once the project is "
                     f"installed, starts {self.name(start.place)}"
@@ -234,10 +245,13 @@ class _Tour:
             self.say(f"and {len(starts) - MAX_LISTED} more.", 2, "- ")
         for command, target in project.unknown_commands[:MAX_LISTED]:
             self.say(
-                f"The project says `{show(command)}` starts `{show(target)}`. I couldn't tell where that is.",
+                f"The project lists a command named `{show(command)}` for `{show(target)}`. I couldn't tell "
+                "where that is.",
                 2,
                 "- ",
             )
+        if len(project.unknown_commands) > MAX_LISTED:
+            self.say(f"and {len(project.unknown_commands) - MAX_LISTED} more like that.", 2, "- ")
         if not starts and not project.unknown_commands:
             self.say(
                 "I couldn't tell where this program starts: I found none of the usual signs. It may be a "
@@ -352,13 +366,24 @@ class _Tour:
                 if found:
                     word = self.word(kind, kind if len(found) == 1 else plural)
                     self.say(f"{len(found):,} {word}: {_some(found)}", 4)
+            main_code = Place(path)
+            if main_code in self.called:
+                called = self.names(self.called[main_code], main_code)
+                self.say(f"Its {self.word('main code')} {self.word('calls')} {called}", 4)
             callers = [caller for caller in self.called if caller.path == path and caller.name]
             for caller in callers[:MAX_NAMES]:
                 called = self.names(self.called[caller], caller)
                 self.say(f"{self.full_name(caller, with_file=False)} {self.word('calls')} {called}", 4)
             if len(callers) > MAX_NAMES:
                 self.say(f"and {len(callers) - MAX_NAMES} more that call other code", 4)
-            if not facts.definitions and not facts.summary:
+            passed_on: dict[str, list[str]] = {}
+            for name, place in facts.passed_on:
+                passed_on.setdefault(place.path, []).append(show(name))
+            for source, offered in list(passed_on.items())[:MAX_NAMES]:
+                self.say(f"It makes {_some(offered)} from {show(source)} available.", 4)
+            if len(passed_on) > MAX_NAMES:
+                self.say(f"and names from {len(passed_on) - MAX_NAMES} more files", 4)
+            if not facts.definitions and not facts.summary and not passed_on:
                 self.say("No functions or classes of its own.", 4)
         if len(self.code) > MAX_REST:
             self.say(f"and {len(self.code) - MAX_REST} more files, not shown to keep this readable.")
@@ -374,7 +399,9 @@ class _Tour:
         incomplete = project.skipped or project.limits
         if project.packages:
             self.say(f"Each of these is a {self.word('package')}:")
-        elif project.unclear_packages or LOADED_AT_RUN_TIME in project.unsure or incomplete:
+        elif (
+            project.unclear_packages or incomplete or {LOADED_AT_RUN_TIME, STAR_IMPORT} & set(project.unsure)
+        ):
             self.say("I found none that I could be sure of.")
         else:
             self.say(
@@ -393,7 +420,7 @@ class _Tour:
             names = _some([show(name) for name in sorted(project.unclear_packages)])
             self.say(f"I couldn't tell whether these are part of the project or come from outside: {names}.")
         if LOADED_AT_RUN_TIME in project.unsure:
-            self.say("The program also loads code while it is running. I couldn't tell what that code uses.")
+            self.say("The code can also load more code while it is running. I couldn't tell what that uses.")
         if incomplete:
             self.say("Some files couldn't be read, so there may be more.")
 

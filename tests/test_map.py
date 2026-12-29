@@ -383,6 +383,8 @@ def test_commands_are_only_shown_when_certain(
         ({"app.py": "import os\n"}, True),
         ({"app.py": "import far\n", "lib/far.py": ""}, False),
         ({"app.py": "import importlib\nimportlib.import_module(x)\n"}, False),
+        ({"app.py": "import importlib\nload = importlib.import_module\nload('requests')\n"}, False),
+        ({"app.py": "from os import *\n"}, False),
         ({"app.py": "", "broken.py": "def ("}, False),
     ],
 )
@@ -393,6 +395,66 @@ def test_no_outside_packages_is_only_claimed_when_certain(
     section = text.partition("Code from outside the project")[2].partition("Contact with")[0]
     assert ("it uses only what comes with Python" in section) == certain
     assert ("I found none that I could be sure of." in section) != certain
+
+
+@pytest.mark.parametrize(
+    ("command", "is_plain"),
+    [
+        ("demo", True),
+        ("Demo-tool_2.x", True),
+        ("demo --help", False),
+        ("--demo", False),
+        ("demo;ls", False),
+        ("$(demo)", False),
+        ("a/demo", False),
+        ("d\u0435mo", False),  # a Cyrillic letter that looks like an e
+    ],
+)
+def test_only_plain_command_names_are_suggested(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str], command: str, is_plain: bool
+) -> None:
+    settings = f'[project.scripts]\n"{command}" = "app:run"\n'
+    text = flat(run_map(make_project({"pyproject.toml": settings, "app.py": "def run(): ...\n"}), capsys))
+    assert (f"Typing `{command}`" in text) == is_plain
+    warning = f"The project lists a command with an unusual name, `{command}`. Don't type it without checking"
+    assert (warning in text) != is_plain
+
+
+def test_unknown_commands_are_cut_and_say_so(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = "[project.scripts]\n" + "".join(f'c{n} = "gone:run"\n' for n in range(23))
+    text = flat(run_map(make_project({"pyproject.toml": settings, "app.py": ""}), capsys))
+    assert "a command named `c19` for `gone:run`. I couldn't tell where that is." in text
+    assert "`c20`" not in text
+    assert "- and 3 more like that." in text
+
+
+def test_calls_from_main_code_are_shown(
+    make_project: MakeProject, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {"app.py": "import helper\nhelper.f()\n", "helper.py": "def f(): ...\n"}
+    rest = flat(run_map(make_project(files), capsys)).partition("The rest of the code")[2]
+    assert re.search(r"\* app\.py .*Its main code calls \([^)]*\) f\(\) .*\* helper\.py", rest)
+
+
+def test_files_that_only_pass_names_on_say_so(
+    make_project: MakeProject, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = {
+        "pkg/__init__.py": "from .a import f, g as h\nfrom .b import x\nimport os\n__all__ = ['f']\n",
+        "pkg/a.py": "def f(): ...\ndef g(): ...\n",
+        "pkg/b.py": "def x(): ...\n",
+        "user.py": "from pkg import f\nf()\n",
+    }
+    root = make_project(files)
+    text = flat(run_map(root, capsys))
+    assert (
+        "* pkg/__init__.py It makes f, h from pkg/a.py available. It makes x from pkg/b.py available." in text
+    )
+    assert text.count("available.") == 2  # user.py has code of its own
+    monkeypatch.setattr(tour, "MAX_NAMES", 1)
+    assert "and names from 1 more files" in flat(run_map(root, capsys))
 
 
 def test_conditional_imports_are_described(
