@@ -4,7 +4,7 @@ Plans for roughly the next twelve months. They are intentions, not promises.
 
 ## Now
 
-- Project foundation: package, checks, documentation and release workflow
+- Reach OpenSSF Baseline levels 1 and 2 and the OpenSSF Best Practices badge at Passing, then Silver; the last steps of each need the first release
 
 ## Next
 
@@ -13,12 +13,11 @@ Plans for roughly the next twelve months. They are intentions, not promises.
 - A user guide for both
 - First signed release
 
-## Security and project health
+## Done
 
-- Protect `main` and require the checks
-- Turn on Renovate and private vulnerability reporting
-- Reach OpenSSF Baseline levels 1 and 2
-- Reach the OpenSSF Best Practices badge at Passing, then Silver
+- Project foundation: package, checks, documentation and release workflow
+- `main` protected, with a pull request and the checks required
+- Renovate and private vulnerability reporting turned on
 
 ## What learnyourcode will not do
 
