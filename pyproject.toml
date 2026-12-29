@@ -40,9 +40,11 @@ packages = ["src/learnyourcode"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/tests", "/docs", "/LICENSE", "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md"]
+exclude = ["/tests/fixtures"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+norecursedirs = ["fixtures", ".*", "build", "dist", "venv"] # the sample projects are data, not our tests
 addopts = ["--strict-config", "--strict-markers"]
 filterwarnings = ["error"]
 
@@ -54,9 +56,11 @@ patch = ["subprocess"] # measure the end-to-end test's child process too
 [tool.mypy]
 strict = true
 files = ["src", "tests"]
+exclude = ["^tests/fixtures/"]
 
 [tool.ruff]
 line-length = 110
+extend-exclude = ["tests/fixtures"]
 target-version = "py311"
 
 [tool.ruff.lint]

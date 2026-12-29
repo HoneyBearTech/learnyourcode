@@ -1,0 +1,8 @@
+[project]
+name = "inflection"
+version = "0.6.1"
+license = "MIT"
+
+[tool.pytest.ini_options]
+addopts = "--doctest-modules"
+testpaths = ["inflection", "test_inflection.py"]
