@@ -6,6 +6,6 @@
 
 **Security:** [requirements](security.md) · [assurance case](assurance-case.md) · [reporting a vulnerability](../SECURITY.md)
 
-**Project:** [roadmap](roadmap.md) · [changelog](../CHANGELOG.md) · [contributing](../CONTRIBUTING.md) · [governance](../GOVERNANCE.md) · [support](../SUPPORT.md)
+**Project:** [roadmap](roadmap.md) · [pass map](pass-map.md) · [decisions log](decisions-log.md) · [changelog](../CHANGELOG.md) · [contributing](../CONTRIBUTING.md) · [governance](../GOVERNANCE.md) · [support](../SUPPORT.md)
 
 Anything marked **Planned** is not built yet.

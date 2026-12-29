@@ -4,7 +4,7 @@
 [![CodeQL](https://github.com/HoneyBearTech/learnyourcode/actions/workflows/codeql.yml/badge.svg)](https://github.com/HoneyBearTech/learnyourcode/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/HoneyBearTech/learnyourcode/badge)](https://scorecard.dev/viewer/?uri=github.com/HoneyBearTech/learnyourcode)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19006/badge)](https://www.bestpractices.dev/projects/19006)
-<!-- OpenSSF Baseline badge: paste the embed shown on the bestpractices.dev project page -->
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/19006/baseline)](https://www.bestpractices.dev/projects/19006)
 
 Understand, fix and secure the code your AI agent wrote. Guided tours and hands-on repair drills using your own Python project. Runs offline, no API key. Works alongside Claude, Codex and other coding agents.
 
