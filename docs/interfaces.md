@@ -31,7 +31,7 @@ Prints a tour of the Python project in the folder, in plain English. It has no o
 | --- | --- | --- |
 | Size of one file | 1,000,000 bytes | The file is listed as not read |
 | Complexity of one file | 200,000 parts (words and signs, or pieces of Python's syntax tree) | The file is listed as not read |
-| Length of one name in the code | 250 characters, or 250 parts joined by dots | The file is listed as not read |
+| Length of one name in the code | 250 characters; for a name after `import` or `from`, with its dots and parts | The file is listed as not read |
 | Depth of folders | 25 | The folder is listed as not read |
 | Files of code | 2,000 | Reading stops, and the tour says it is incomplete |
 | Files and folders looked at | 100,000 | Reading stops, and the tour says it is incomplete |
@@ -39,15 +39,17 @@ Prints a tour of the Python project in the folder, in plain English. It has no o
 
 Long lists in the tour are cut, with the number of items left off. A text from the project longer than 200 characters is shortened.
 
-A file is listed as not read, with the reason, if it is not an ordinary file, its text can't be decoded, it uses an uncommon text encoding, or it isn't valid code for the Python version that runs learnyourcode. That includes code Python only refuses when it compiles it, such as a `return` outside a function; the check compiles the code but doesn't run it.
+A file is listed as not read, with the reason, if it is not an ordinary file, its text can't be decoded, it uses an uncommon text encoding, or it isn't valid code for the Python version that runs learnyourcode. That includes the common mistakes Python only reports when it compiles code: `return`, `yield` or `await` outside a function, `break` or `continue` outside a loop, two arguments with the same name, and `nonlocal` without a function around it. The code is never compiled, because a small file can make that take gigabytes. So a few rarer mistakes are not caught, such as a `global` line after the name was used, and such a file is still read.
 
-The limits keep memory use down and stop a single file from holding up the tour for long. A project built to be slow, right up to every limit, can still take several minutes; stopping the program with Ctrl+C is safe.
+A file that can't be read still counts towards the limits for the whole project.
+
+The limits are there to keep memory use down and to stop a single file from holding up the tour for long. The tests check that for a list of files built to be slow or to fill the memory, not for every possible file. A project built to be slow, right up to every limit, can still take several minutes; stopping the program with Ctrl+C is safe.
 
 ### How the most important places are picked
 
 In this order, up to five, each place once:
 
-1. Up to two places where the program starts: commands in `pyproject.toml`, `__main__.py` files and `if __name__ == "__main__"` blocks. A command to type is only shown when the project's layout makes it certain.
+1. Up to two places where the program starts: commands in `pyproject.toml`, `__main__.py` files and `if __name__ == "__main__"` blocks. A command to type is only shown when it is certain: every project file that is needed has to be found the way that command would look for it. A command from `pyproject.toml` is only suggested if its name is made of plain letters, digits, `.`, `_` and `-`, and doesn't start with `.` or `-`.
 2. The two functions or classes used from the most places, if that is at least two places. A place is another function, a class or the main code of a file, and counts once however often it makes the call. Uses in tests and in the function itself don't count.
 3. The two places that touch the outside world in the most ways.
 4. If that gives fewer than three: the longest functions and classes, until there are three.
@@ -56,11 +58,17 @@ Tests are never picked. A file counts as a test if it is in a folder named `test
 
 ### What "couldn't tell" means
 
-A connection is only shown if the text of the code settles it. These are counted as "couldn't tell": calls through an object (`thing.save()`), names with more than one possible meaning or definition, `getattr`, `eval`, `exec` and imports made while the program runs, `import *`, and functions handed to a decorator that may register them with a framework.
+A connection is only shown if the text of the code settles it. These are counted as "couldn't tell": calls through an object (`thing.save()`), names with more than one possible meaning or definition, names that a function changes from the inside with `global` or `nonlocal`, names a class's own code takes from that class, calls to `getattr`, any use of `eval`, `exec` or Python's tools for loading code by name (even without a call), `import *`, and functions handed to a decorator that may register them with a framework.
+
+Type annotations (`x: this_part`) are descriptions, and Python often doesn't run them. Calls inside them are left out.
 
 ### What counts as contact with the outside world
 
-Only calls to functions known to make contact, such as `open`, `os.path.exists`, `requests.get`, `sqlite3.connect` and `subprocess.run`, and any use of `os.environ`. Creating a connection, a client or a session counts. The list is in [`python_contacts.py`](../src/learnyourcode/python_contacts.py). Other functions of the same modules are counted as "couldn't tell".
+Only calls to functions known to make contact, such as `open`, `os.path.exists`, `os.getcwd`, `requests.get` and `subprocess.run`, and any use of `os.environ` or `os.environb`. Creating a connection, a client or a session counts.
+
+Some functions can also work on something in memory, such as `zipfile.ZipFile`, `gzip.open`, `sqlite3.connect` and `urllib.request.urlopen`. They count only if the call itself shows a file name, a path or a web address. Otherwise they are "couldn't tell".
+
+The lists are in [`python_contacts.py`](../src/learnyourcode/python_contacts.py). Other functions of the main modules for contact, `os` included, are "couldn't tell", except a few in `os` that only work with text or ask about the running program, such as `os.path.join`. Functions of modules that aren't in the lists are not mentioned.
 
 ### Possible secrets
 
