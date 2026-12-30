@@ -86,7 +86,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # A pinned gitleaks binary, checked against its published SHA-256 before it runs.
+      # A pinned gitleaks binary, checked against its published SHA-256 before it runs .
       - name: Install gitleaks
         env:
           VERSION: 8.30.1
