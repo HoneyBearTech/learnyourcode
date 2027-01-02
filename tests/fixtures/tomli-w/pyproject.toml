@@ -1,0 +1,8 @@
+[project]
+name = "tomli_w"
+version = "1.2.0"
+license = "MIT"
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers --strict-config"
+xfail_strict = true

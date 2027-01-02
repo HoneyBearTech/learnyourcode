@@ -6,7 +6,7 @@ There are no runtime dependencies. Adding one needs a reason in the pull request
 
 ## Obtaining and pinning
 
-[uv](https://docs.astral.sh/uv/) installs packages from PyPI over HTTPS. [`uv.lock`](../uv.lock) pins every development package to a version and hash, and CI refuses a lockfile that doesn't match `pyproject.toml`. The build backend is pinned to an exact version. GitHub Actions are pinned to commit SHAs. Nothing is vendored.
+[uv](https://docs.astral.sh/uv/) installs packages from PyPI over HTTPS. [`uv.lock`](../uv.lock) pins every development package to a version and hash, and CI refuses a lockfile that doesn't match `pyproject.toml`. The build backend is pinned to an exact version. GitHub Actions are pinned to commit SHAs. Nothing is vendored into the program. `tests/fixtures` holds copies of three small open-source projects that the tests read as examples; they are not installed or shipped ([sources and licenses](../tests/fixtures/README.md)).
 
 ## Tracking and updating
 
